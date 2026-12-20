@@ -1,0 +1,17 @@
+# R
+.Rhistory
+.RData
+.Rproj.user/
+.Ruserdata
+*.Rproj
+.httr-oauth
+*_cache/
+*_files/
+/.quarto/
+renv/library/
+renv/staging/
+
+# Local tooling and scratch
+.scratch/
+.DS_Store
+decision-logs/

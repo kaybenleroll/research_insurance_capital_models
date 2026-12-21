@@ -6,5 +6,6 @@
   },
   "image": {
     "apt": ["r-base-core", "r-cran-testthat"]
-  }
+  },
+  "merge_unprotected": true
 }

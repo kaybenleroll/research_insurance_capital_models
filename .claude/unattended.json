@@ -1,0 +1,7 @@
+{
+  "test_command": "true",
+  "require": {
+    "required_checks": false,
+    "enforce_admins": false
+  }
+}

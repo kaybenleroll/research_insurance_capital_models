@@ -11,6 +11,15 @@ parallel idioms where practical.
 
 Early stage. Expect extensive background research before any models appear.
 
+## Testing
+
+Tests use [testthat](https://testthat.r-lib.org/). From the repository root,
+run:
+
+```sh
+Rscript -e 'testthat::test_dir("tests/testthat", stop_on_failure = TRUE)'
+```
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).

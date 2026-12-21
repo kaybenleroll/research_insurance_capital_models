@@ -1,7 +1,10 @@
 {
-  "test_command": "true",
+  "test_command": "if [ -d tests/testthat ]; then Rscript -e 'testthat::test_dir(\"tests/testthat\", stop_on_failure = TRUE)'; else echo 'no tests yet'; fi",
   "require": {
     "required_checks": false,
     "enforce_admins": false
+  },
+  "image": {
+    "apt": ["r-base-core", "r-cran-testthat"]
   }
 }

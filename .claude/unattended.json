@@ -5,7 +5,14 @@
     "enforce_admins": false
   },
   "image": {
-    "apt": ["r-base-core", "r-cran-testthat"]
+    "apt": ["r-base-core", "r-cran-testthat", "buildah", "netavark", "uidmap", "libcap2-bin", "ca-certificates", "just"],
+    "run": [
+      "echo model:2000:63536 >> /etc/subuid",
+      "echo model:2000:63536 >> /etc/subgid",
+      "chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap",
+      "setcap cap_setuid+ep /usr/bin/newuidmap",
+      "setcap cap_setgid+ep /usr/bin/newgidmap"
+    ]
   },
   "merge_unprotected": true
 }

@@ -11,14 +11,21 @@ parallel idioms where practical.
 
 Early stage. Expect extensive background research before any models appear.
 
-## Testing
+## Running
 
-Tests use [testthat](https://testthat.r-lib.org/). From the repository root,
-run:
+Everything runs in a container. You need [just](https://just.systems/) and
+[podman](https://podman.io/). From the repository root:
 
 ```sh
-Rscript -e 'testthat::test_dir("tests/testthat", stop_on_failure = TRUE)'
+just build               # build the project image
+just test                # run the tests in the image
+just run path/to/file.R  # run an R script in the image
 ```
+
+To use another engine, set `CONTAINER_ENGINE`, for example
+`CONTAINER_ENGINE=docker just test`.
+
+Tests use [testthat](https://testthat.r-lib.org/).
 
 ## Licence
 

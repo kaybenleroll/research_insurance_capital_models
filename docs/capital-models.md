@@ -292,7 +292,7 @@ Because the best estimate is an average, reserves will prove too low in many of 
 | Tier 3 | Less than 15% |
 | Tier 2 and Tier 3 together | No more than 50% |
 
-These limits are in rule [4A.1][of]. Until 31 December 2026 the same page also shows an older and looser set in chapter 4, which an amending instrument deletes from that date ([PRA2026/30][ps22i]). So a firm can own plenty of capital and still find that part of it does not count. Our example avoids the issue by assuming that all £60m is Tier 1.
+These limits are in rule [4A.1][of]. As of 22 December 2026 the same page also showed an older and looser set in chapter 4, which an amending instrument deletes from 31 December 2026 ([PRA2026/30][ps22i]). So a firm can own plenty of capital and still find that part of it does not count. Our example avoids the issue by assuming that all £60m is Tier 1.
 
 **The balance sheet is not the published accounts.** It starts from accounting values where they fit, but replaces the reserves with technical provisions, and recognises **deferred tax** on the difference between the solvency and tax values of each item ([Valuation 11][val]). A large loss therefore also changes the tax position, and part of it may be recovered through lower future tax, if future profits are likely enough. The example ignores tax, which makes its losses look somewhat worse than they would be.
 
@@ -378,7 +378,7 @@ These are reserve figures at the regulatory level and are separate from the teac
 
 Neither view is more correct. The one-year view matches a regulator's question: after a very bad year, could the business still be transferred to someone else and its policyholders paid? The PRA describes its requirement in those terms ([paragraph 73][praapp]). Its weakness is that risk which emerges slowly can be under-stated. If a firm tends to recognise bad news late, its one-year changes will look reassuringly small *(our inference)*. The ultimate view closes that gap, but asks the model to look much further ahead.
 
-UK practice uses both. The SCR is a one-year measure. The PRA also expects general insurers to consider, in their own risk assessment, the uncertainty over the whole run-off of their obligations ([SS26/15, paragraph 1.5][ss26]); [a revised version][ssp] takes effect on 31 December 2026, and section 3.3 returns to it. Lloyd's requires its syndicates to calculate both, and bases members' capital on the ultimate figure, because that captures the full risk of the year about to be written ([Capital Guidance, §4.4][lcg]). It then adds an uplift, "currently 35%" in its guidance for 2027 ([Member Capital Guidance][mcg27]). Applied to our reserves alone, to show the arithmetic and nothing more, that would turn £38.6m into £52.2m. A change of horizon and an uplift have doubled the £25.8m we began with, and the reserves have not changed at all.
+UK practice uses both. The SCR is a one-year measure. The PRA also expects general insurers to consider, in their own risk assessment, the uncertainty over the whole run-off of their obligations ([SS26/15, paragraph 1.5][ss26]); [a revised version][ssp] has an effective date of 31 December 2026, and section 3.3 returns to it. Lloyd's requires its syndicates to calculate both, and bases members' capital on the ultimate figure, because that captures the full risk of the year about to be written ([Capital Guidance, §4.4][lcg]). It then adds an uplift, "currently 35%" in its guidance for 2027 ([Member Capital Guidance][mcg27]). Applied to our reserves alone, to show the arithmetic and nothing more, that would turn £38.6m into £52.2m. A change of horizon and an uplift have doubled the £25.8m we began with, and the reserves have not changed at all.
 
 ### 2.5 Three Audiences, Three Numbers
 
@@ -512,7 +512,7 @@ The SCR asks every insurer in the Solvency UK regime the same question. It canno
 - whether it will meet the SCR, the MCR and the rules on technical provisions continuously, and not only on the reporting date;
 - how far its real risks depart from the assumptions behind the SCR.
 
-The horizon is open too. The assessment must look forward, over whatever periods matter for the firm's long-term risks ([3.8A][cgb]). In practice that usually means the planning period of several years *(our inference)*. For general insurers the PRA goes further, and expects them to consider the uncertainty in their obligations until the last claim is paid ([SS26/15, paragraph 1.5][ss26]). This is section 2.4's ultimate view entering through a side door: the SCR does not ask for it, but the firm must be able to show that it has thought about it. (The October 2018 version of that statement is in force as of December 2026. [A revised version][ssp], [finalised on 16 December 2026][liaf], takes effect on 31 December 2026 and leaves this expectation unchanged in substance.)
+The horizon is open too. The assessment must look forward, over whatever periods matter for the firm's long-term risks ([3.8A][cgb]). In practice that usually means the planning period of several years *(our inference)*. For general insurers the PRA goes further, and expects them to consider the uncertainty in their obligations until the last claim is paid ([SS26/15, paragraph 1.5][ss26]). This is section 2.4's ultimate view entering through a side door: the SCR does not ask for it, but the firm must be able to show that it has thought about it. (The October 2018 version of that statement was in force on 22 December 2026. [A revised version][ssp], [finalised on 16 December 2026][liaf], has an effective date of 31 December 2026 and leaves this expectation unchanged in substance.)
 
 Freedom to choose a different measure brings a duty to explain it. The ORSA report must compare the firm's own view of its needs with its regulatory requirements and its own funds ([3.12][cgb]). A firm with an internal model must also show the step from its internal risk figures to the SCR's measure and level ([3.8(5)][cgb]). If the board manages to a 1-in-100 loss over three years, somebody has to be able to walk from that number to the SCR and account for each difference. A model that stores its whole distribution, and not just one percentile, makes that walk possible.
 
@@ -551,7 +551,7 @@ That rule is being loosened. In April 2026 Lloyd's described a pilot of partial 
 - Each of those risks must be under 15% of the syndicate's total risk, and together they must be under 30%.
 - The overall capital must be at least maintained, and an uplift would allow for the ultimate horizon.
 
-The stated aims are proportion and flexibility, not less capital. Final guidance was due by the end of 2026, with applications due by 31 March 2027 for use in setting 2028 capital (slide 25). The timeline on slide 27 seems to keep that date for syndicates moving from Lloyd's Standard Model, and shows a later one, in the second quarter, for those moving from a full model. We had not found the final guidance as of 22 December 2026, so these terms may change.
+The stated aims are proportion and flexibility, not less capital. The April 2026 briefing set the end of 2026 as the date for final guidance, and 31 March 2027 as the date for applications for use in setting 2028 capital (slide 25). The timeline on slide 27 seems to keep that date for syndicates moving from Lloyd's Standard Model, and shows a later one, in the second quarter, for those moving from a full model. We had not found the final guidance as of 22 December 2026, so these terms may change.
 
 The practical lesson for a modeller is that a syndicate model carries more than a company model does. It needs two horizons that can be reconciled with each other, enough detail for Lloyd's to calibrate its own model from the results, and a timetable set by somebody else. Appendix C gives the dates and thresholds.
 
@@ -1507,7 +1507,7 @@ How is a firm stopped from cutting one major change into many minor ones? The an
 
 Syndicates apply to Lloyd's for their major changes, after giving notice, which is due in January. It aims to finish a review in eight weeks, or ten if the case is complex ([§4.1 and §4.2][lmcg]).
 
-One deadline falls as this is written. Firms that use limitation adjustments were allowed to add the procedures for them to their change policy without prior agreement, but only until 31 December 2026. They must apply before that date to have their permission reflect the addition ([Internal Models 6.7][im]).
+As of 22 December 2026 one deadline was nine days away. Firms that use limitation adjustments could add the procedures for them to their change policy without prior agreement only until 31 December 2026, and had to apply before that date to have their permission reflect the addition ([Internal Models 6.7][im]).
 
 ### 9.6 Use, and Talking to the Board
 
@@ -2250,8 +2250,8 @@ These are the claims that rest on weak or partial evidence, and the questions we
 
 | Point | Section | What would settle it |
 |---|---|---|
-| Lloyd's final terms and dates for partial internal models | 3.4, C.2, C.3 | The guidance due by the end of 2026 |
-| The deadline of 31 December 2026 for adding limitation adjustments to a model change policy | 9.5 | Rewording once the date has passed |
+| Lloyd's final terms and dates for partial internal models | 3.4, C.2, C.3 | Lloyd's final guidance, for which the April 2026 briefing gave the end of 2026 |
+| The position after the 31 December 2026 deadline for adding limitation adjustments to a model change policy | 9.5 | The PRA Rulebook as it stands after that date |
 | The PRA's "more evidence-based approach" to underwriting profit | 10.4 | A published proposal |
 | Whether Direct Line's business has moved to Aviva's own model | 4.5 | An announcement from Aviva or the PRA |
 | S&P's confidence levels and treatment of diversification, taken from a broker's summary | 2.5, 4.5 | S&P's own criteria |

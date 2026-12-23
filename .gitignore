@@ -15,3 +15,6 @@ renv/staging/
 .scratch/
 .DS_Store
 decision-logs/
+
+# Script output
+/out/

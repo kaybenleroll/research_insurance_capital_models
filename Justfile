@@ -7,8 +7,8 @@ build:
 
 # Run the tests in the image
 test: build
-  {{engine}} run --rm -v "$PWD:/work" -w /work {{image}} Rscript -e 'testthat::test_dir("tests/testthat", stop_on_failure = TRUE)'
+  {{engine}} run --rm -v "$PWD:/work" -w /work {{image}} julia --project=. -e 'using Pkg; Pkg.test()'
 
-# Run an R script from the repository in the image
+# Run a Julia script from the repository in the image
 run script *args: build
-  {{engine}} run --rm -v "$PWD:/work" -w /work {{image}} Rscript {{script}} {{args}}
+  {{engine}} run --rm -v "$PWD:/work" -w /work -e CODE_VERSION="$(git rev-parse HEAD 2>/dev/null || echo unknown)" -e IMAGE={{image}} {{image}} julia --project=. --threads=auto {{script}} {{args}}

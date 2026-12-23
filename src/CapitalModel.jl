@@ -1,0 +1,3 @@
+module CapitalModel
+
+end

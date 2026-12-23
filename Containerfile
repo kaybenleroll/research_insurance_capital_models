@@ -1,2 +1,6 @@
-FROM docker.io/rocker/r-ver:4.6.1
-RUN install2.r --error --skipinstalled --ncpus -1 tidyverse furrr testthat
+FROM docker.io/library/julia:1.13.5
+ENV JULIA_DEPOT_PATH=/opt/julia-depot:
+WORKDIR /opt/project
+COPY Project.toml Manifest.toml ./
+COPY src ./src
+RUN julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'

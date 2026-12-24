@@ -99,3 +99,48 @@ end
   # The cover costs 5.4 and recovers 3.4 on average
   @test sum(g .- n) / 20 ≈ 3.4
 end
+
+@testset "Link scores" begin
+  cor2(s) = (x = s[:, 1]; z = s[:, 2]; mx = sum(x) / length(x); mz = sum(z) / length(z);
+             sum((x .- mx) .* (z .- mz)) / sqrt(sum((x .- mx) .^ 2) * sum((z .- mz) .^ 2)))
+  s = link_scores(Independent(), 200_000; seed = 1)
+  @test s isa Matrix{Float64} && size(s) == (200_000, 2)
+  @test abs(cor2(s)) < 0.01
+  @test abs(cor2(link_scores(GaussianLink(0.5), 200_000; seed = 2)) - 0.5) < 0.01
+  s = link_scores(Comonotone(), 50; seed = 1)
+  @test sortperm(s[:, 1]) == sortperm(s[:, 2])
+  s = link_scores(Countermonotone(), 50; seed = 1)
+  @test sortperm(s[:, 1]) == reverse(sortperm(s[:, 2]))
+  @test link_scores(TLink(0.5, 5), 100; seed = 3) == link_scores(TLink(0.5, 5), 100; seed = 3)
+  @test link_scores(Independent(), 100; seed = 3) != link_scores(Independent(), 100; seed = 4)
+  @test link_scores(GaussianLink(0), 100; seed = 3) == link_scores(Independent(), 100; seed = 3)
+  @test all(isfinite, link_scores(TLink(0.5, 2.5), 1000; seed = 1))
+  @test_throws ArgumentError GaussianLink(1.5)
+  @test_throws ArgumentError TLink(2, 5)
+  @test_throws ArgumentError TLink(0.5, 0)
+  @test_throws ArgumentError TLink(0.5, Inf)
+  @test_throws ArgumentError TLink(0.5, 0.05)
+  @test TLink(0.5, 0.1) isa TLink
+  # Section 7.2 table: both beyond their own 1 in 100
+  n = 1_000_000
+  function joint(l)
+    s = link_scores(l, n; seed = 7)
+    a = sort(s[:, 1])[990_000]
+    b = sort(s[:, 2])[990_000]
+    count(i -> s[i, 1] > a && s[i, 2] > b, 1:n) / n
+  end
+  @test abs(joint(Independent()) - 0.0001) < 0.00005
+  @test abs(joint(GaussianLink(0.5)) - 0.00129) < 0.0002   # about 1 in 770
+  @test abs(joint(TLink(0.5, 5)) - 0.0026) < 0.0003        # about 1 in 385
+end
+
+@testset "Chi-square draws" begin
+  r = CapitalModel.seeded_rng(11)
+  for df in (5.0, 2.5, 0.6)
+    x = [CapitalModel.rand_chisq(r, df) for _ in 1:200_000]
+    m = sum(x) / length(x)
+    @test abs(m - df) < 0.03 * df
+    @test abs(sum((x .- m) .^ 2) / length(x) - 2df) < 0.1 * df
+  end
+end
+

@@ -341,3 +341,12 @@ end
   @test CapitalModel.fixed(-1.25, 1) == "-1.3"
   @test CapitalModel.fixed(0.1234, 0) == "0"
 end
+
+@testset "Years is checked when built" begin
+  @test_throws ArgumentError Years(["a"], ones(2, 1), ones(3, 1))
+  @test_throws ArgumentError Years(["a", "b"], ones(2, 1), ones(2, 1))
+  @test_throws ArgumentError Years(["a"], ones(2, 2), ones(2, 2))
+  y = Years(SubString.(["a", "b"], 1), [1 2; 3 4], [1 1; 2 2])
+  @test y.classes == ["a", "b"]
+  @test y.gross isa Matrix{Float64}
+end

@@ -14,15 +14,27 @@ using TOML
 using Distributions: LogNormal, Poisson
 
 """
-    Years
+    Years(classes, gross, net)
 
 Simulated years of loss. Rows are simulated years and columns are classes.
 `gross` holds losses before reinsurance and `net` holds losses after it.
+The arguments are converted to `Vector{String}` and `Matrix{Float64}`.
+Throws an `ArgumentError` if `gross` and `net` differ in size, or if the
+number of class names differs from the number of columns, so a `Years` value
+is consistent when it is built. The fields are not copied, so do not resize
+them in place afterwards.
 """
 struct Years
   classes::Vector{String}
   gross::Matrix{Float64}
   net::Matrix{Float64}
+  function Years(classes::AbstractVector, gross::AbstractMatrix, net::AbstractMatrix)
+    size(gross) == size(net) ||
+      throw(ArgumentError("gross is $(size(gross)) but net is $(size(net))"))
+    length(classes) == size(gross, 2) ||
+      throw(ArgumentError("$(length(classes)) class names for $(size(gross, 2)) columns"))
+    new(classes, gross, net)
+  end
 end
 
 """
@@ -315,10 +327,8 @@ values. Years with equal gross loss are taken in row order. Throws an
 `ArgumentError` unless `y` has exactly two classes.
 """
 function link_years(y::Years, link::Link; seed::Integer)::Years
-  (length(y.classes) == 2 && size(y.gross, 2) == 2 && size(y.net, 2) == 2) ||
-    throw(ArgumentError("link_years needs exactly two classes, got $(size(y.gross, 2))"))
-  size(y.gross) == size(y.net) ||
-    throw(ArgumentError("gross and net must have the same size"))
+  length(y.classes) == 2 ||
+    throw(ArgumentError("link_years needs exactly two classes, got $(length(y.classes))"))
   n = size(y.gross, 1)
   s = link_scores(link, n; seed = seed)
   r1 = invperm(sortperm(s[:, 1]))     # rank of each score row in column 1
@@ -643,8 +653,6 @@ from 1. Each number is written in full, so reading it back gives the same
 `Float64`.
 """
 function write_years(path::AbstractString, y::Years)
-  size(y.gross) == size(y.net) && size(y.gross, 2) == length(y.classes) ||
-    throw(ArgumentError("gross, net and classes do not match"))
   open(path, "w") do io
     print(io, "year")
     for c in y.classes

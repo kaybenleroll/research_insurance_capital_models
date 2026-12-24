@@ -1,0 +1,246 @@
+# Assumptions of the invented insurer, one table per value
+# (docs/capital-models.md sections 6.1, 6.2, 9.7 and 11.3).
+# Every value is invented: none comes from real data. Money is in GBP millions.
+# `load_assumptions` in src/CapitalModel.jl reads and checks this file.
+
+[[assumption]]
+id = "own_funds"
+value = 60
+unit = "GBP million"
+owner = "Chief financial officer (invented role)"
+reason = "Capital of the invented insurer of section 1.2: assets of 160 less reserves of 100."
+alternatives = ["Hold capital equal to the required capital, so that cover is exactly 100%"]
+disproof = "A balance sheet for the insurer showing different assets or reserves."
+invented = true
+
+[[assumption]]
+id = "premium.property.gross"
+value = 55.4
+unit = "GBP million"
+owner = "Head of property underwriting (invented role)"
+reason = "Net property premium of 50 in section 1.2 plus the 5.4 cost of the catastrophe cover (section 4.2)."
+alternatives = ["50, treating the cover's cost as an expense outside the premium"]
+disproof = "A business plan for the insurer with a different property premium."
+invented = true
+
+[[assumption]]
+id = "premium.liability.gross"
+value = 40
+unit = "GBP million"
+owner = "Head of liability underwriting (invented role)"
+reason = "Liability premium of section 1.2; liability buys no reinsurance, so gross equals net."
+alternatives = ["A quota share on liability, which would make net premium lower than gross"]
+disproof = "A business plan for the insurer with a different liability premium."
+invented = true
+
+[[assumption]]
+id = "reinsurance.property.retention"
+value = 30
+unit = "GBP million"
+owner = "Head of reinsurance (invented role)"
+reason = "Retention of the property catastrophe layer of sections 4.2 and 6.3."
+alternatives = ["A retention of 20, which costs more and recovers more", "No cover at all"]
+disproof = "The signed reinsurance contract stating another retention."
+invented = true
+
+[[assumption]]
+id = "reinsurance.property.limit"
+value = 40
+unit = "GBP million"
+owner = "Head of reinsurance (invented role)"
+reason = "Limit of the property catastrophe layer of sections 4.2 and 6.3."
+alternatives = ["A limit of 60, which would cover the worst catastrophe years more fully"]
+disproof = "The signed reinsurance contract stating another limit."
+invented = true
+
+[[assumption]]
+id = "reinsurance.property.premium"
+value = 5.4
+unit = "GBP million"
+owner = "Head of reinsurance (invented role)"
+reason = "Cost of the layer in section 4.2: 95.4 of gross premium becomes 90 net."
+alternatives = ["A price set as a multiple of the layer's expected recovery of about 2.1"]
+disproof = "A reinsurer's quotation at another price."
+invented = true
+
+[[assumption]]
+id = "loss.property.attritional.mean"
+value = 38
+unit = "GBP million"
+owner = "Property pricing actuary (invented role)"
+reason = "Mean of the attritional property loss in the program of section 9.7."
+alternatives = ["Fit to the twenty years of section 1.2 after taking out large and catastrophe losses"]
+disproof = "Several years of the insurer's attritional claims averaging well away from 38 on this premium."
+invented = true
+
+[[assumption]]
+id = "loss.property.attritional.cv"
+value = 0.08
+unit = "ratio (standard deviation over mean)"
+owner = "Property pricing actuary (invented role)"
+reason = "Spread of the attritional property loss in section 9.7; many small claims average out."
+alternatives = ["0.12, allowing for uncertainty in the mean itself (section 6.1)"]
+disproof = "Planned and actual attritional loss ratios differing by much more than 8% from year to year."
+invented = true
+
+[[assumption]]
+id = "loss.property.large.frequency"
+value = 2
+unit = "claims per year"
+owner = "Property pricing actuary (invented role)"
+reason = "Poisson rate of large property claims in section 9.7."
+alternatives = ["A negative binomial count with the same mean and more variance (section 6.1)"]
+disproof = "A count of large claims per year whose variance is well above its mean, or whose mean is far from 2."
+invented = true
+
+[[assumption]]
+id = "loss.property.large.severity_mean"
+value = 2
+unit = "GBP million per claim"
+owner = "Property pricing actuary (invented role)"
+reason = "Mean size of a large property claim in section 9.7."
+alternatives = ["A generalised Pareto size above a threshold (section 6.1)"]
+disproof = "Large claims averaging well away from 2 once inflated to next year's money."
+invented = true
+
+[[assumption]]
+id = "loss.property.large.severity_cv"
+value = 1.5
+unit = "ratio (standard deviation over mean)"
+owner = "Property pricing actuary (invented role)"
+reason = "Spread of a large property claim's size in section 9.7."
+alternatives = ["A cv of 1.0, giving a thinner tail"]
+disproof = "Large claims whose sizes are spread far more or far less than a cv of 1.5 allows."
+invented = true
+
+[[assumption]]
+id = "loss.property.catastrophe.frequency"
+value = 0.2
+unit = "events per year"
+owner = "Catastrophe modeller (invented role)"
+reason = "Poisson rate of catastrophe events in section 9.7: one in five years."
+alternatives = ["Event rates from a vendor catastrophe model (section 6.2)"]
+disproof = "A catastrophe model for the insurer's exposures giving a materially different event rate."
+invented = true
+
+[[assumption]]
+id = "loss.property.catastrophe.severity_mean"
+value = 36.75
+unit = "GBP million per event"
+owner = "Catastrophe modeller (invented role)"
+reason = "Mean event loss in section 9.7, set so that property's gross mean loss is 49.35 (section 5.2)."
+alternatives = ["Event losses from a vendor catastrophe model's event set (section 6.2)"]
+disproof = "A catastrophe model for the insurer's exposures giving a materially different average event loss."
+invented = true
+
+[[assumption]]
+id = "loss.property.catastrophe.severity_cv"
+value = 0.6
+unit = "ratio (standard deviation over mean)"
+owner = "Catastrophe modeller (invented role)"
+reason = "Spread of an event's loss in section 9.7."
+alternatives = ["A heavier tail, such as a cv of 1.0"]
+disproof = "A catastrophe model showing event losses spread much more widely than a cv of 0.6."
+invented = true
+
+[[assumption]]
+id = "loss.liability.attritional.mean"
+value = 28.55
+unit = "GBP million"
+owner = "Liability pricing actuary (invented role)"
+reason = "Liability mean loss of 34.55 (section 1.2) less the expected large loss of 0.5 times 12."
+alternatives = ["One lognormal for the whole liability loss, as section 9.7 does (mean 34.55, cv 0.4)"]
+disproof = "Several years of the insurer's attritional liability claims averaging well away from 28.55."
+invented = true
+
+[[assumption]]
+id = "loss.liability.attritional.cv"
+value = 0.25
+unit = "ratio (standard deviation over mean)"
+owner = "Liability pricing actuary (invented role)"
+reason = "Liability claims settle slowly and vary more than property's, so the spread is wider."
+alternatives = ["0.4, the cv section 9.7 gives the whole liability loss"]
+disproof = "Planned and actual attritional liability loss ratios differing by much more than 25% from year to year."
+invented = true
+
+[[assumption]]
+id = "loss.liability.large.frequency"
+value = 0.5
+unit = "claims per year"
+owner = "Liability pricing actuary (invented role)"
+reason = "Large liability claims are rare: one in two years."
+alternatives = ["A negative binomial count with the same mean and more variance (section 6.1)"]
+disproof = "A count of large liability claims per year whose mean is far from 0.5."
+invented = true
+
+[[assumption]]
+id = "loss.liability.large.severity_mean"
+value = 12
+unit = "GBP million per claim"
+owner = "Liability pricing actuary (invented role)"
+reason = "A large liability claim is bigger than a large property claim but far rarer."
+alternatives = ["A generalised Pareto size above a threshold (section 6.1)"]
+disproof = "Large liability claims averaging well away from 12 once inflated to next year's money."
+invented = true
+
+[[assumption]]
+id = "loss.liability.large.severity_cv"
+value = 1.0
+unit = "ratio (standard deviation over mean)"
+owner = "Liability pricing actuary (invented role)"
+reason = "Spread of a large liability claim's size."
+alternatives = ["A cv of 1.5, as for property"]
+disproof = "Large liability claims whose sizes are spread far more or far less than a cv of 1.0 allows."
+invented = true
+
+[[assumption]]
+id = "link.type"
+value = "gaussian"
+unit = "name"
+owner = "Chief actuary (invented role)"
+reason = "A Gaussian copula is the simplest link with a single parameter (section 7.2)."
+alternatives = ["t", "independent", "comonotone", "countermonotone"]
+disproof = "Joint bad years for property and liability far more often than a Gaussian link allows (section 7.3)."
+invented = true
+
+[[assumption]]
+id = "link.rho"
+value = 0.25
+unit = "correlation parameter"
+owner = "Chief actuary (invented role)"
+reason = "A weak positive link between the classes, as for a shared economic driver."
+alternatives = ["0", "0.5"]
+disproof = "Expert judgement or data on the two classes' results pointing to a clearly different strength of link (section 7.3)."
+invented = true
+
+[[assumption]]
+id = "link.degrees_of_freedom"
+value = 5
+unit = "degrees of freedom"
+owner = "Chief actuary (invented role)"
+reason = "Used only when link.type is t; 5 gives noticeably more joint extremes than the Gaussian link (section 7.2)."
+alternatives = ["3, with still more joint extremes", "30, close to the Gaussian link"]
+disproof = "Joint extremes of the two classes much rarer or commoner than a t link with 5 degrees of freedom gives."
+invented = true
+
+[[assumption]]
+id = "plan.property.loss_ratio"
+value = 0.85
+unit = "ratio (gross loss over gross premium)"
+owner = "Head of property underwriting (invented role)"
+reason = "The property business plan's loss ratio. The simulation never reads it."
+alternatives = ["The model's own ratio, 49.35 over 55.4, about 0.891"]
+disproof = "Actual property loss ratios settling above 0.85 year after year."
+invented = true
+gap_reason = "The plan counts on rate rises and better risk selection that have not yet shown in claims; the model uses the best-estimate mean, about 0.891 (section 10.1)."
+
+[[assumption]]
+id = "plan.liability.loss_ratio"
+value = 0.82
+unit = "ratio (gross loss over gross premium)"
+owner = "Head of liability underwriting (invented role)"
+reason = "The liability business plan's loss ratio. The simulation never reads it."
+alternatives = ["The model's own ratio, 34.55 over 40, about 0.864"]
+disproof = "Actual liability loss ratios settling above 0.82 year after year."
+invented = true
+gap_reason = "The plan assumes claims inflation will slow; the model keeps the best-estimate mean, about 0.864 (section 10.1)."

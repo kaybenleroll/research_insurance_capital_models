@@ -2,6 +2,7 @@ using CapitalModel
 using Test
 using Distributions
 using Random
+using TOML
 
 @testset "CapitalModel" begin
   @test isdefined(CapitalModel, :CapitalModel)
@@ -199,4 +200,144 @@ end
   # Average over many independent shuffles: TVaR 124.0, capital 34.0
   m = sum(K(link_years(y, Independent(); seed = i)) for i in 1:20000) / 20000
   @test abs(m - 34.0) < 0.3
+end
+
+@testset "Assumptions" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  a = load_assumptions(path)
+  @test a isa Assumptions
+  @test length(a.entries) == 24
+  @test a["own_funds"] == 60
+  @test a["link.type"] == "gaussian"
+  @test all(e -> e["invented"] === true, values(a.entries))
+  r = loss_ratios(a)
+  @test r.plan ≈ [0.85, 0.82]
+  @test r.model ≈ [49.35 / 55.4, 34.55 / 40]
+  # Broken copies of the file must be refused
+  function broken(f)
+    t = TOML.parsefile(path)
+    f(t["assumption"])
+    p = tempname()
+    open(io -> TOML.print(io, t), p, "w")
+    p
+  end
+  @test_throws ArgumentError load_assumptions(broken(e -> push!(e, copy(e[1]))))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[2], "owner")))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[3], "id")))
+  @test_throws ArgumentError load_assumptions(broken(e -> deleteat!(e, 1)))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["id"] = "own_fund")))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[end], "gap_reason")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["invented"] = "yes")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["value"] = -1)))
+  entry(e, id) = only(filter(x -> x["id"] == id, e))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.type")["value"] = "clayton")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.rho")["value"] = 1.5)))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.degrees_of_freedom")["value"] = 0)))
+  # A negative link is a valid assumption
+  @test load_assumptions(broken(e -> (entry(e, "link.rho")["value"] = -0.25)))["link.rho"] == -0.25
+end
+
+@testset "simulate_losses" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  s = simulate_losses(a; years = 20_000, seed = 1)
+  @test s isa Losses
+  @test s.classes == ["property", "liability"]
+  @test size(s.attritional) == size(s.large) == size(s.catastrophe) == (20_000, 2)
+  @test all(==(0), s.catastrophe[:, 2])
+  @test all(>(0), s.attritional)
+  @test all(>=(0), s.large) && all(>=(0), s.catastrophe)
+  m(x) = sum(x) / length(x)
+  g = s.attritional .+ s.large .+ s.catastrophe
+  @test abs(m(g[:, 1]) - 49.35) < 1.0
+  @test abs(m(g[:, 2]) - 34.55) < 0.6
+  @test abs(m(s.attritional[:, 1]) - 38) < 0.1
+  @test abs(m(s.catastrophe[:, 1]) - 7.35) < 0.8
+  # The same numbers however the work is split, and a short run is the start of a long one
+  h(z) = hcat(z.attritional, z.large, z.catastrophe)
+  x = h(simulate_losses(a; years = 300, seed = 4, ntasks = 1))
+  @test x == h(simulate_losses(a; years = 300, seed = 4, ntasks = 7))
+  @test x[1:100, :] == h(simulate_losses(a; years = 100, seed = 4, ntasks = 3))
+  @test x != h(simulate_losses(a; years = 300, seed = 5))
+  @test size(simulate_losses(a; years = 2, seed = 1, ntasks = 5).large) == (2, 2)
+  @test_throws ArgumentError simulate_losses(a; years = 10, seed = 1, ntasks = 0)
+  @test_throws ArgumentError simulate_losses(a; years = -1, seed = 1)
+end
+
+@testset "link_years follows the scores" begin
+  n = 2000
+  rng = Xoshiro(1)
+  # Squares of normals: continuous, so every gross loss is distinct
+  y = Years(["a", "b"], hcat(randn(rng, n), randn(rng, n)) .^ 2,
+            hcat(randn(rng, n), randn(rng, n)) .^ 2)
+  @test allunique(y.gross[:, 1]) && allunique(y.gross[:, 2])
+  rk(v) = invperm(sortperm(v))
+  for (l, sd) in ((GaussianLink(0.6), 4), (GaussianLink(-0.6), 6), (TLink(0.6, 5), 5))
+    s = link_scores(l, n; seed = sd)
+    z = link_years(y, l; seed = sd)
+    @test sort(collect(zip(rk(z.gross[:, 1]), rk(z.gross[:, 2])))) ==
+          sort(collect(zip(rk(s[:, 1]), rk(s[:, 2]))))
+  end
+end
+
+@testset "run_model" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  x = run_model(a; years = 3000, seed = 3, link = Independent())
+  @test x isa Years
+  @test x.classes == ["property", "liability"]
+  @test size(x.gross) == size(x.net) == (3000, 2)
+  # The cover: property net is never above gross, and recovers at most the limit
+  @test all(x.net .<= x.gross)
+  @test all(x.gross[:, 1] .- x.net[:, 1] .<= 40 + 1e-9)
+  @test any(x.net[:, 1] .< x.gross[:, 1])
+  @test x.net[:, 2] == x.gross[:, 2]
+  # The property column is the simulation's; the link only moves liability rows
+  s = simulate_losses(a; years = 3000, seed = 3)
+  @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
+  @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone())
+  @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
+  @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
+  w = run_model(a; years = 3000, seed = 3, cover = false)
+  @test w.net == w.gross
+  # The default link is the assumptions' Gaussian link with rho 0.25
+  d = run_model(a; years = 3000, seed = 3)
+  g = run_model(a; years = 3000, seed = 3, link = GaussianLink(0.25))
+  @test d.gross == g.gross && d.net == g.net
+  @test run_model(a; years = 3000, seed = 3, ntasks = 1).net == d.net
+  @test CapitalModel.net_premiums(a) ≈ [50, 40]
+  @test CapitalModel.net_premiums(a; cover = false) ≈ [55.4, 40]
+end
+
+@testset "write_years and the run summary" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  y = run_model(a; years = 500, seed = 1)
+  p = tempname()
+  write_years(p, y)
+  r = read_years(p)
+  @test r.classes == y.classes && r.gross == y.gross && r.net == y.net
+  @test first(eachline(p)) == "year,property_gross,property_net,liability_gross,liability_net"
+  c = CapitalModel.capital_summary(a, y)
+  @test first.(c) == ["premium_net", "var995", "tvar995", "required_capital_var995",
+                      "required_capital_tvar995", "allocated_tvar995_property",
+                      "allocated_tvar995_liability", "plan_loss_ratio_property",
+                      "model_loss_ratio_property", "plan_loss_ratio_liability",
+                      "model_loss_ratio_liability"]
+  v = Dict(c)
+  @test v["premium_net"] ≈ 90
+  @test v["allocated_tvar995_property"] + v["allocated_tvar995_liability"] ≈ v["required_capital_tvar995"]
+  @test v["required_capital_tvar995"] ≈ v["tvar995"] - 90
+  @test CapitalModel.capital_summary(a, y; cover = false)[1].second ≈ 95.4
+  for l in (Independent(), Comonotone(), Countermonotone(), GaussianLink(0.25), TLink(0.3, 6))
+    @test CapitalModel.parse_link(CapitalModel.link_spec(l)) == l
+  end
+  @test CapitalModel.parse_link("t:0.3:6") == TLink(0.3, 6)
+  @test CapitalModel.link_spec(CapitalModel.assumed_link(a)) == "gaussian:0.25"
+  for bad in ("", "gauss:0.2", "gaussian", "gaussian:x", "t:0.3", "gaussian:1.5", "independent:1")
+    @test_throws ArgumentError CapitalModel.parse_link(bad)
+  end
+  @test CapitalModel.fixed(24, 1) == "24.0"
+  @test CapitalModel.fixed(95.4, 3) == "95.400"
+  @test CapitalModel.fixed(-0.0004, 3) == "0.000"
+  @test CapitalModel.fixed(-1.25, 1) == "-1.3"
+  @test CapitalModel.fixed(0.1234, 0) == "0"
 end

@@ -1,0 +1,85 @@
+# Run the whole model once and store every simulated year.
+#
+#   julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPEC]
+#                                          [--no-cover] [--out DIR]
+#
+# Writes DIR/years.csv (every simulated year, by class, gross and net) and
+# DIR/run.toml (what is needed to repeat the run), and prints one `key value`
+# line per figure. Money is in GBP millions. See README.md.
+
+using CapitalModel
+using SHA: sha256
+using TOML
+
+const USAGE = """
+usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPEC] [--no-cover] [--out DIR]
+  --years N    simulated years (default 100000)
+  --seed S     seed (default 2026)
+  --link SPEC  independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone
+               (default: link.* in data/assumptions.toml)
+  --no-cover   leave out the property catastrophe layer
+  --out DIR    output directory (default out)"""
+
+function usage_error(msg)
+  println(stderr, "run_model.jl: ", msg)
+  println(stderr, USAGE)
+  exit(2)
+end
+
+function parse_args(args)
+  o = Dict{String, Any}("years" => 100_000, "seed" => 2026, "link" => nothing,
+                        "cover" => true, "out" => "out")
+  i = 1
+  while i <= length(args)
+    a = args[i]
+    if a == "--no-cover"
+      o["cover"] = false
+      i += 1
+      continue
+    end
+    a in ("--years", "--seed", "--link", "--out") || usage_error("unknown option $a")
+    i < length(args) || usage_error("$a needs a value")
+    v = args[i + 1]
+    if a in ("--years", "--seed")
+      n = tryparse(Int, v)
+      n === nothing && usage_error("$a needs a whole number, got $v")
+      a == "--years" && n < 1 && usage_error("--years must be at least 1")
+      o[a[3:end]] = n
+    else
+      o[a[3:end]] = v
+    end
+    i += 2
+  end
+  o
+end
+
+function main(args)
+  o = parse_args(args)
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  a = load_assumptions(path)
+  link = try
+    o["link"] === nothing ? CapitalModel.assumed_link(a) : CapitalModel.parse_link(o["link"])
+  catch e
+    e isa ArgumentError ? usage_error(e.msg) : rethrow()
+  end
+  y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"])
+  mkpath(o["out"])
+  write_years(joinpath(o["out"], "years.csv"), y)
+  env(k) = (v = get(ENV, k, ""); isempty(v) ? "unknown" : v)
+  meta = Dict{String, Any}(
+    "years" => o["years"],
+    "seed" => o["seed"],
+    "link" => CapitalModel.link_spec(link),
+    "cover" => o["cover"],
+    "julia_version" => string(VERSION),
+    "code_version" => env("CODE_VERSION"),
+    "image" => env("IMAGE"),
+    "assumptions_sha256" => bytes2hex(sha256(read(path))),
+  )
+  open(io -> TOML.print(io, meta; sorted = true), joinpath(o["out"], "run.toml"), "w")
+  for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
+    println(k, " ", CapitalModel.fixed(v, 3))
+  end
+end
+
+main(ARGS)

@@ -10,7 +10,11 @@ and the tests in `test/`.
 
 ## Status
 
-Early stage. Expect extensive background research before any models appear.
+A first, small model of premium risk for an invented insurer with two classes
+of business, property and liability. Its purpose is to show how required
+capital, and its split between the classes, change when only the link between
+the classes changes. The background research is in
+[docs/capital-models.md](docs/capital-models.md).
 
 ## Running
 
@@ -30,6 +34,93 @@ Tests use Julia's standard `Test` library and run with `Pkg.test()`.
 Scripts run with `--threads=auto`, and receive the current commit as
 `CODE_VERSION` and the image name as `IMAGE`. Write script output under
 `out/`, which git ignores.
+
+## How the model works
+
+All money is in GBP millions. The section numbers refer to
+[docs/capital-models.md](docs/capital-models.md).
+
+**The assumptions file.** Every input lives in `data/assumptions.toml`, one
+`[[assumption]]` table per value, never in the code (section 11.3). Each entry
+has an `id`, its `value` and `unit`, an `owner`, the `reason` for it, the
+`alternatives` considered, what would show it to be wrong (`disproof`) and
+whether it is `invented`. Every value here is invented. The plan's loss ratios
+sit beside the model's, each with a `gap_reason`, and the simulation never
+reads them (section 10.1). `load_assumptions` refuses a file with a missing
+field, or a missing, repeated or unknown id.
+
+**Loss simulation and seeding.** `simulate_losses` draws each simulated year's
+gross loss by class (sections 6.1, 6.2 and 9.7). The attritional loss is
+lognormal, set by its mean and coefficient of variation. Large losses, and
+property's catastrophe losses, are a Poisson count of lognormal sizes, added
+up. Liability has no catastrophe loss. Every (seed, class, kind of loss,
+simulated year) has its own random number generator, built from the SHA-256 of
+a text key. The results are therefore the same on one thread or many, and the
+gross losses simulated for the first 1,000 years of a longer run equal those of
+a 1,000-year run. The link (below) then pairs the classes' years across the
+whole run, so the stored years of runs of different lengths differ.
+
+**The reinsurance layer.** Property buys one catastrophe layer: it pays the
+part of the year's catastrophe loss above 30, up to 40, and costs 5.4 (sections
+4.2 and 6.3). Net premium is gross premium less that cost: 50 for property and
+40 for liability. Liability buys no cover, so its net loss is its gross loss.
+
+**The link between classes.** The classes' years are simulated separately and
+then paired by re-ordering the liability years, never by simulating new ones
+(section 7.2). The link can be independent, Gaussian with a correlation `rho`,
+t with `rho` and degrees of freedom, comonotone (worst beside worst) or
+countermonotone (worst beside best). The assumptions choose a Gaussian link
+with `rho` 0.25. Each class keeps exactly its own losses, so only the total,
+and the split of capital between the classes, change with the link.
+
+**VaR.** The 99.5% value at risk is the loss exceeded in one simulated year in
+200: the `ceil(n * 0.995)`-th smallest total net loss (section 2.2).
+
+**TVaR and the split.** The 99.5% tail value at risk is the average of the
+worst 0.5% of total net losses. Required capital is the VaR or TVaR less the
+total net premium of 90. The split by class is co-TVaR: each class's average
+net loss in the years that make up the total's tail, less that class's net
+premium (section 4.3). The parts add up to the whole. There is no split of the
+VaR figure.
+
+**Running it.** Through `just`, which runs each script in the project image:
+
+```sh
+just run scripts/run_model.jl --years 100000 --seed 2026
+just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
+just run scripts/compare_links.jl --table
+just run scripts/compare_links.jl --years 100000 --seed 2026
+```
+
+`scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
+2026), `--link SPEC` (`independent`, `gaussian:RHO`, `t:RHO:DF`, `comonotone`
+or `countermonotone`; default from the assumptions), `--no-cover` and
+`--out DIR` (default `out`). It writes every simulated year, by class, gross
+and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
+cover, Julia version, code version, image and the SHA-256 of the assumptions
+file, so that the run can be repeated. It prints net premium, the 99.5% VaR
+and TVaR, required capital on each, the allocated capital by class, and the
+plan's and model's loss ratios.
+
+`scripts/compare_links.jl` prints a CSV table of required capital and its
+split under each link. With `--table` it uses the twenty years of section 1.2
+at 90% (as given, countermonotone, the average of 20,000 independent pairings,
+and comonotone). Otherwise it runs the model once per link (countermonotone,
+independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%
+and 99.5% TVaR and the 99.5% VaR. The standalone columns show each class's
+own figure, which does not change with the link.
+
+## Limitations
+
+- **Invented insurer, invented assumptions.** No value comes from real data,
+  and none has been fitted or tested against experience.
+- **Premium risk only.** There is no reserve risk, market risk, credit risk
+  (including reinsurer default) or operational risk.
+- **A one-year horizon**, with no run-off to ultimate.
+- **No independent validation.** Nobody other than the builders has checked
+  the model (section 9.4).
+- **Not an SCR.** The figures are research results for an invented firm, not a
+  Solvency Capital Requirement or any other regulatory measure.
 
 ## Licence
 

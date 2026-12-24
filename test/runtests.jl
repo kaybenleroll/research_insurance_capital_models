@@ -319,12 +319,15 @@ end
   c = CapitalModel.capital_summary(a, y)
   @test first.(c) == ["premium_net", "var995", "tvar995", "required_capital_var995",
                       "required_capital_tvar995", "allocated_tvar995_property",
-                      "allocated_tvar995_liability", "plan_loss_ratio_property",
+                      "allocated_tvar995_liability",
+                      "allocated_var995_property", "allocated_var995_liability",
+                      "plan_loss_ratio_property",
                       "model_loss_ratio_property", "plan_loss_ratio_liability",
                       "model_loss_ratio_liability"]
   v = Dict(c)
   @test v["premium_net"] ≈ 90
   @test v["allocated_tvar995_property"] + v["allocated_tvar995_liability"] ≈ v["required_capital_tvar995"]
+  @test v["allocated_var995_property"] + v["allocated_var995_liability"] ≈ v["required_capital_var995"]
   @test v["required_capital_tvar995"] ≈ v["tvar995"] - 90
   @test CapitalModel.capital_summary(a, y; cover = false)[1].second ≈ 95.4
   for l in (Independent(), Comonotone(), Countermonotone(), GaussianLink(0.25), TLink(0.3, 6))
@@ -376,4 +379,28 @@ end
   @test r == simulation_range(a; years = 2000, seed = 4, link = Comonotone(), cover = false, batches = 3)
   @test keys(simulation_range(a; years = 500, seed = 1)) == (:var995, :tvar995)
   @test_throws ArgumentError simulation_range(a; years = 500, seed = 1, batches = 1)
+end
+
+@testset "allocate_var known answers" begin
+  @test var_band(100_000, 0.995) == 99457:99544
+  @test var_band(10_000, 0.995) == 9937:9964
+  @test var_band(20, 0.9) == 16:20
+  @test var_band(5, 0.995) == 5:5
+  @test_throws ArgumentError var_band(10, 1)
+  @test_throws ArgumentError var_band(0, 0.5)
+  @test allocate_var(y.net, 0.9; ranks = 17:19) ≈ [106 * 207 / 329, 106 * 122 / 329]
+  @test allocate_var(y.net, 0.9) ≈ [106 * 316 / 558, 106 * 242 / 558]
+  @test sum(allocate_var(y.net, 0.9)) ≈ 106
+  m = [1.0 0; 4 0; 0 4; 10 0]
+  for x in (m, m[[1, 3, 2, 4], :]), r in (2:2, 3:3)
+    @test allocate_var(x, 0.5; ranks = r) ≈ [2, 2]
+  end
+  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 0:3)
+  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 19:21)
+  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 5:4)
+  @test_throws ArgumentError allocate_var(zeros(4, 2), 0.5)
+  k = allocated_var_capital(y.net, [50.0, 40.0], 0.9)
+  @test k ≈ [106 * 316 / 558 - 50, 106 * 242 / 558 - 40]
+  @test sum(k) ≈ required_capital(t, 90, 0.9; measure = :var)
+  @test_throws ArgumentError allocated_var_capital(y.net, [50.0], 0.9)
 end

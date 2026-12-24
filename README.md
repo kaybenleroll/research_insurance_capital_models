@@ -80,8 +80,20 @@ and the split of capital between the classes, change with the link.
 worst 0.5% of total net losses. Required capital is the VaR or TVaR less the
 total net premium of 90. The split by class is co-TVaR: each class's average
 net loss in the years that make up the total's tail, less that class's net
-premium (section 4.3). The parts add up to the whole. There is no split of the
-VaR figure.
+premium (section 4.3). The parts add up to the whole.
+
+**The split of the VaR.** The 99.5% VaR is split by class by spread VaR, as
+Lloyd's does (sections 7.4 and 8.4). Rank the years by total net loss, rank 1
+being the smallest. Average each class's net loss over a band of ranks on
+either side of the VaR, from `ceil(n p - h)` to `ceil(n p + h)` with
+`h = 1.96 sqrt(n p (1 - p))` (kept within 1 to `n`): ranks 99,457 to 99,544
+for 100,000 years. Then scale the averages so that they add up to the VaR.
+Where several years have the same total, a rank holds the average of those
+years. The single year at the VaR is an unstable guide to the split (co-VaR,
+section 4.3), and averaging over the band steadies it. Less each class's net
+premium, the VaR shares add up to required capital on VaR, to rounding in the
+printed figures. The functions are `var_band`, `allocate_var` and
+`allocated_var_capital`.
 
 **Simulation error.** A figure from simulated years is itself an estimate: a
 different seed gives a slightly different VaR or TVaR (section 8.4). So
@@ -112,8 +124,9 @@ or `countermonotone`; default from the assumptions), `--no-cover` and
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, Julia version, code version, image and the SHA-256 of the assumptions
 file, so that the run can be repeated. It prints net premium, the 99.5% VaR
-and TVaR, required capital on each, the allocated capital by class, and the
-plan's and model's loss ratios, then `var995_low`, `var995_high`,
+and TVaR, required capital on each, the co-TVaR allocated capital by class and the
+spread VaR allocated capital by class (`allocated_var995_property` and
+`allocated_var995_liability`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,
 `tvar995_low` and `tvar995_high`, the 95% range of each figure from 10 seeds
 (see "Simulation error" above). The range takes ten whole runs, so the script
 takes about eleven times as long as a single run.
@@ -123,8 +136,9 @@ split under each link. With `--table` it uses the twenty years of section 1.2
 at 90% (as given, countermonotone, the average of 20,000 independent pairings,
 and comonotone). Otherwise it runs the model once per link (countermonotone,
 independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%
-and 99.5% TVaR and the 99.5% VaR. The standalone columns show each class's
-own figure, which does not change with the link.
+and 99.5% TVaR and the 99.5% VaR. The `property` and `liability` columns hold each class's allocated
+capital: co-TVaR for the TVaR rows and spread VaR for the `var995` rows. The
+standalone columns show each class's own figure, which does not change with the link.
 
 ## Limitations
 

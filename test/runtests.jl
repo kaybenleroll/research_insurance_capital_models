@@ -144,3 +144,59 @@ end
   end
 end
 
+
+@testset "link_years on small tables" begin
+  a = Years(["a", "b"], [1.0 10; 2 20; 3 30; 4 40], [1.0 9; 2 18; 3 27; 4 36])
+  z = link_years(a, Comonotone(); seed = 1)
+  @test z.classes == a.classes
+  @test z.gross[:, 1] == a.gross[:, 1] && z.net[:, 1] == a.net[:, 1]
+  @test z.gross[:, 2] == [10, 20, 30, 40] && z.net[:, 2] == [9, 18, 27, 36]
+  z = link_years(a, Countermonotone(); seed = 1)
+  @test z.gross[:, 2] == [40, 30, 20, 10] && z.net[:, 2] == [36, 27, 18, 9]
+  b = Years(["a", "b"], [3.0 20; 1 40; 4 10; 2 30], [3.0 19; 1 39; 4 9; 2 29])
+  z = link_years(b, Comonotone(); seed = 1)
+  @test z.gross[:, 2] == [30, 10, 40, 20] && z.net[:, 2] == [29, 9, 39, 19]
+  z = link_years(b, Countermonotone(); seed = 1)
+  @test z.gross[:, 2] == [20, 40, 10, 30] && z.net[:, 2] == [19, 39, 9, 29]
+  # Rows move whole: ranks are on gross, and net goes with its gross
+  d = Years(["a", "b"], hcat([1.0, 2, 3], [30.0, 10, 20]), hcat([1.0, 2, 3], [10.0, 30, 20]))
+  z = link_years(d, Comonotone(); seed = 1)
+  @test z.gross[:, 2] == [10, 20, 30] && z.net[:, 2] == [30, 20, 10]
+  @test link_years(Years(["a", "b"], ones(3, 2), ones(3, 2)), Independent(); seed = 1) isa Years
+  @test_throws ArgumentError link_years(Years(["a"], ones(3, 1), ones(3, 1)), Independent(); seed = 1)
+  @test_throws ArgumentError link_years(Years(["a", "b", "c"], ones(3, 3), ones(3, 3)), Independent(); seed = 1)
+end
+
+@testset "link_years on the twenty years" begin
+  K(z) = required_capital(vec(sum(z.net, dims = 2)), 90, 0.9)
+  v = copy(y.net)
+  # Section 7.1 table
+  z = link_years(y, Comonotone(); seed = 1)
+  @test tail_value_at_risk(vec(sum(z.net, dims = 2)), 0.9) ≈ 147.5
+  @test K(z) ≈ 57.5
+  @test allocated_capital(z.net, [50, 40], 0.9) ≈ [30, 27.5]
+  @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
+  z = link_years(y, Countermonotone(); seed = 1)
+  @test K(z) ≈ 20.0
+  @test maximum(vec(sum(z.net, dims = 2))) == 110
+  @test allocated_capital(z.net, [50, 40], 0.9) ≈ [10, 10]
+  @test sortperm(z.gross[:, 2]) == reverse(sortperm(z.gross[:, 1]))
+  for l in (Independent(), GaussianLink(0.5), TLink(0.5, 5), Comonotone(), Countermonotone())
+    z = link_years(y, l; seed = 2)
+    @test z.gross[:, 1] == y.gross[:, 1] && z.net[:, 1] == y.net[:, 1]
+    @test sort(z.net[:, 2]) == sort(y.net[:, 2])
+    @test sort(z.gross[:, 2]) == sort(y.gross[:, 2])
+  end
+  p = link_years(y, GaussianLink(0.5); seed = 3)
+  q = link_years(y, GaussianLink(0.5); seed = 3)
+  @test p.gross == q.gross && p.net == q.net
+  @test link_years(y, Independent(); seed = 1).net != link_years(y, Independent(); seed = 2).net
+  @test y.net == v   # the input is not changed
+  # Swap only the liability losses of years 18 and 20
+  s = copy(y.net)
+  s[18, 2], s[20, 2] = s[20, 2], s[18, 2]
+  @test required_capital(vec(sum(s, dims = 2)), 90, 0.9) ≈ 48
+  # Average over many independent shuffles: TVaR 124.0, capital 34.0
+  m = sum(K(link_years(y, Independent(); seed = i)) for i in 1:20000) / 20000
+  @test abs(m - 34.0) < 0.3
+end

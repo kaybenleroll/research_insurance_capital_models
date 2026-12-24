@@ -294,4 +294,38 @@ function link_scores(link::Link, n::Integer; seed::Integer)::Matrix{Float64}
   s
 end
 
+
+"""
+    link_years(y::Years, link; seed) -> Years
+
+Pair the two classes' simulated years as `link` says, by re-ordering stored
+years, not by simulating new ones. The first class is unchanged. The second
+class's whole rows (gross and net together) are moved, so that the rank of its
+gross loss against the first class's gross loss follows the ranks of the two
+columns of `link_scores(link, n; seed)`. Each class keeps exactly its own
+values. Years with equal gross loss are taken in row order. Throws an
+`ArgumentError` unless `y` has exactly two classes.
+"""
+function link_years(y::Years, link::Link; seed::Integer)::Years
+  (length(y.classes) == 2 && size(y.gross, 2) == 2 && size(y.net, 2) == 2) ||
+    throw(ArgumentError("link_years needs exactly two classes, got $(size(y.gross, 2))"))
+  size(y.gross) == size(y.net) ||
+    throw(ArgumentError("gross and net must have the same size"))
+  n = size(y.gross, 1)
+  s = link_scores(link, n; seed = seed)
+  r1 = invperm(sortperm(s[:, 1]))     # rank of each score row in column 1
+  r2 = invperm(sortperm(s[:, 2]))     # and in column 2
+  p1 = sortperm(y.gross[:, 1])        # p1[k]: row of the k-th smallest first-class gross
+  p2 = sortperm(y.gross[:, 2])        # p2[k]: the same for the second class
+  idx = Vector{Int}(undef, n)         # idx[i]: second-class row placed in row i
+  for k in 1:n
+    idx[p1[r1[k]]] = p2[r2[k]]
+  end
+  gross = copy(y.gross)
+  net = copy(y.net)
+  gross[:, 2] = y.gross[idx, 2]
+  net[:, 2] = y.net[idx, 2]
+  Years(copy(y.classes), gross, net)
+end
+
 end

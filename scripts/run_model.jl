@@ -5,7 +5,8 @@
 #
 # Writes DIR/years.csv (every simulated year, by class, gross and net) and
 # DIR/run.toml (what is needed to repeat the run), and prints one `key value`
-# line per figure. Money is in GBP millions. See README.md.
+# line per figure, ending with a 95% range for the 99.5% VaR and TVaR from
+# 10 seeds. Money is in GBP millions. See README.md.
 
 using CapitalModel
 using SHA: sha256
@@ -78,6 +79,12 @@ function main(args)
   )
   open(io -> TOML.print(io, meta; sorted = true), joinpath(o["out"], "run.toml"), "w")
   for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
+    println(k, " ", CapitalModel.fixed(v, 3))
+  end
+  # Simulation error: a 95% range from 10 runs, at seeds seed to seed + 9.
+  r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"])
+  for (k, v) in ("var995_low" => r.var995[1], "var995_high" => r.var995[2],
+                 "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2])
     println(k, " ", CapitalModel.fixed(v, 3))
   end
 end

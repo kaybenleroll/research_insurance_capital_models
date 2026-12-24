@@ -6,23 +6,36 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
   link_scores, link_years,
   Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
-  run_model, write_years
+  run_model, write_years,
+  seed_range, simulation_range
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256
 using TOML
-using Distributions: LogNormal, Poisson
+using Distributions: LogNormal, Poisson, TDist, quantile
 
 """
-    Years
+    Years(classes, gross, net)
 
 Simulated years of loss. Rows are simulated years and columns are classes.
 `gross` holds losses before reinsurance and `net` holds losses after it.
+The arguments are converted to `Vector{String}` and `Matrix{Float64}`.
+Throws an `ArgumentError` if `gross` and `net` differ in size, or if the
+number of class names differs from the number of columns, so a `Years` value
+is consistent when it is built. The fields are not copied, so do not resize
+them in place afterwards.
 """
 struct Years
   classes::Vector{String}
   gross::Matrix{Float64}
   net::Matrix{Float64}
+  function Years(classes::AbstractVector, gross::AbstractMatrix, net::AbstractMatrix)
+    size(gross) == size(net) ||
+      throw(ArgumentError("gross is $(size(gross)) but net is $(size(net))"))
+    length(classes) == size(gross, 2) ||
+      throw(ArgumentError("$(length(classes)) class names for $(size(gross, 2)) columns"))
+    new(classes, gross, net)
+  end
 end
 
 """
@@ -315,10 +328,8 @@ values. Years with equal gross loss are taken in row order. Throws an
 `ArgumentError` unless `y` has exactly two classes.
 """
 function link_years(y::Years, link::Link; seed::Integer)::Years
-  (length(y.classes) == 2 && size(y.gross, 2) == 2 && size(y.net, 2) == 2) ||
-    throw(ArgumentError("link_years needs exactly two classes, got $(size(y.gross, 2))"))
-  size(y.gross) == size(y.net) ||
-    throw(ArgumentError("gross and net must have the same size"))
+  length(y.classes) == 2 ||
+    throw(ArgumentError("link_years needs exactly two classes, got $(length(y.classes))"))
   n = size(y.gross, 1)
   s = link_scores(link, n; seed = seed)
   r1 = invperm(sortperm(s[:, 1]))     # rank of each score row in column 1
@@ -643,8 +654,6 @@ from 1. Each number is written in full, so reading it back gives the same
 `Float64`.
 """
 function write_years(path::AbstractString, y::Years)
-  size(y.gross) == size(y.net) && size(y.gross, 2) == length(y.classes) ||
-    throw(ArgumentError("gross, net and classes do not match"))
   open(path, "w") do io
     print(io, "year")
     for c in y.classes
@@ -702,6 +711,58 @@ function fixed(x::Real, digits::Integer)
   r = round(Int, abs(x) * s, RoundNearestTiesAway)
   body = digits == 0 ? string(r) : string(div(r, s), ".", lpad(rem(r, s), digits, '0'))
   (x < 0 && r != 0 ? "-" : "") * body
+end
+
+
+# ---------------------------------------------------------------------------
+# Simulation error of the 99.5% VaR and TVaR (docs/capital-models.md section 8.4)
+# ---------------------------------------------------------------------------
+
+"""
+    seed_range(centre, values; level = 0.95) -> (low, high)
+
+`centre` less and plus the half-width `t * s`, where `s` is the sample
+standard deviation of `values` (divided by `n - 1`) and `t` is the two-sided
+`level` quantile of the t distribution with `n - 1` degrees of freedom, `n`
+being the number of values. The half-width is not divided by `sqrt(n)`: it is
+the spread of one run's figure, not of the average of the runs. Throws an
+`ArgumentError` for fewer than two values or a `level` outside (0, 1).
+"""
+function seed_range(centre::Real, values::AbstractVector{<:Real}; level::Real = 0.95)
+  n = length(values)
+  n >= 2 || throw(ArgumentError("need at least two values, got $n"))
+  0 < level < 1 || throw(ArgumentError("level must lie strictly between 0 and 1, got $level"))
+  m = sum(values) / n
+  s = sqrt(sum(v -> (v - m)^2, values) / (n - 1))
+  h = quantile(TDist(n - 1), (1 + level) / 2) * s
+  (Float64(centre - h), Float64(centre + h))
+end
+
+"""
+    simulation_range(a; years, seed, link = assumed_link(a), cover = true, batches = 10)
+      -> (var995 = (low, high), tvar995 = (low, high))
+
+A 95% range for the 99.5% VaR and TVaR of the total net loss, from
+simulation error alone. Runs `run_model` `batches` times, at seeds `seed` to
+`seed + batches - 1`, each with the same `years`, `link` and `cover`, and
+gives `seed_range` of each figure, centred on the run at `seed`. Like
+`run_model`, the result does not depend on the number of threads. It says
+nothing about parameter or model uncertainty.
+"""
+function simulation_range(a::Assumptions; years::Integer, seed::Integer,
+                          link::Link = assumed_link(a), cover::Bool = true,
+                          batches::Integer = 10)
+  batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
+  p = 0.995
+  vs = Float64[]
+  ts = Float64[]
+  for s in seed:(seed + batches - 1)
+    y = run_model(a; years = years, seed = s, link = link, cover = cover)
+    total = vec(sum(y.net; dims = 2))
+    push!(vs, value_at_risk(total, p))
+    push!(ts, tail_value_at_risk(total, p))
+  end
+  (var995 = seed_range(vs[1], vs), tvar995 = seed_range(ts[1], ts))
 end
 
 end

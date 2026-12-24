@@ -278,3 +278,66 @@ end
           sort(collect(zip(rk(s[:, 1]), rk(s[:, 2]))))
   end
 end
+
+@testset "run_model" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  x = run_model(a; years = 3000, seed = 3, link = Independent())
+  @test x isa Years
+  @test x.classes == ["property", "liability"]
+  @test size(x.gross) == size(x.net) == (3000, 2)
+  # The cover: property net is never above gross, and recovers at most the limit
+  @test all(x.net .<= x.gross)
+  @test all(x.gross[:, 1] .- x.net[:, 1] .<= 40 + 1e-9)
+  @test any(x.net[:, 1] .< x.gross[:, 1])
+  @test x.net[:, 2] == x.gross[:, 2]
+  # The property column is the simulation's; the link only moves liability rows
+  s = simulate_losses(a; years = 3000, seed = 3)
+  @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
+  @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone())
+  @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
+  @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
+  w = run_model(a; years = 3000, seed = 3, cover = false)
+  @test w.net == w.gross
+  # The default link is the assumptions' Gaussian link with rho 0.25
+  d = run_model(a; years = 3000, seed = 3)
+  g = run_model(a; years = 3000, seed = 3, link = GaussianLink(0.25))
+  @test d.gross == g.gross && d.net == g.net
+  @test run_model(a; years = 3000, seed = 3, ntasks = 1).net == d.net
+  @test CapitalModel.net_premiums(a) ≈ [50, 40]
+  @test CapitalModel.net_premiums(a; cover = false) ≈ [55.4, 40]
+end
+
+@testset "write_years and the run summary" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  y = run_model(a; years = 500, seed = 1)
+  p = tempname()
+  write_years(p, y)
+  r = read_years(p)
+  @test r.classes == y.classes && r.gross == y.gross && r.net == y.net
+  @test first(eachline(p)) == "year,property_gross,property_net,liability_gross,liability_net"
+  c = CapitalModel.capital_summary(a, y)
+  @test first.(c) == ["premium_net", "var995", "tvar995", "required_capital_var995",
+                      "required_capital_tvar995", "allocated_tvar995_property",
+                      "allocated_tvar995_liability", "plan_loss_ratio_property",
+                      "model_loss_ratio_property", "plan_loss_ratio_liability",
+                      "model_loss_ratio_liability"]
+  v = Dict(c)
+  @test v["premium_net"] ≈ 90
+  @test v["allocated_tvar995_property"] + v["allocated_tvar995_liability"] ≈ v["required_capital_tvar995"]
+  @test v["required_capital_tvar995"] ≈ v["tvar995"] - 90
+  @test CapitalModel.capital_summary(a, y; cover = false)[1].second ≈ 95.4
+  for l in (Independent(), Comonotone(), Countermonotone(), GaussianLink(0.25), TLink(0.3, 6))
+    @test CapitalModel.parse_link(CapitalModel.link_spec(l)) == l
+  end
+  @test CapitalModel.parse_link("t:0.3:6") == TLink(0.3, 6)
+  @test CapitalModel.link_spec(CapitalModel.assumed_link(a)) == "gaussian:0.25"
+  for bad in ("", "gauss:0.2", "gaussian", "gaussian:x", "t:0.3", "gaussian:1.5", "independent:1")
+    @test_throws ArgumentError CapitalModel.parse_link(bad)
+  end
+  @test CapitalModel.fixed(24, 1) == "24.0"
+  @test CapitalModel.fixed(95.4, 3) == "95.400"
+  @test CapitalModel.fixed(-0.0004, 3) == "0.000"
+  @test CapitalModel.fixed(-1.25, 1) == "-1.3"
+  @test CapitalModel.fixed(0.1234, 0) == "0"
+end

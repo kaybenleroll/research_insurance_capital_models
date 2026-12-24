@@ -5,7 +5,8 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   Layer, recovery,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
   link_scores, link_years,
-  Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses
+  Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
+  run_model, write_years
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256
@@ -540,6 +541,167 @@ function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
   tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
   foreach(wait, tasks)
   Losses(["property", "liability"], att, lrg, cats)
+end
+
+# ---------------------------------------------------------------------------
+# One whole run: simulate, apply the cover, link the classes
+# ---------------------------------------------------------------------------
+
+"""
+    parse_link(spec) -> Link
+
+Read a link from text: `independent`, `gaussian:RHO`, `t:RHO:DF`,
+`comonotone` or `countermonotone`. Throws an `ArgumentError` for anything else.
+"""
+function parse_link(spec::AbstractString)
+  p = split(spec, ':')
+  function number(s)
+    v = tryparse(Float64, s)
+    v === nothing && throw(ArgumentError("link $spec: $s is not a number"))
+    v
+  end
+  if p == ["independent"]
+    Independent()
+  elseif p == ["comonotone"]
+    Comonotone()
+  elseif p == ["countermonotone"]
+    Countermonotone()
+  elseif length(p) == 2 && p[1] == "gaussian"
+    GaussianLink(number(p[2]))
+  elseif length(p) == 3 && p[1] == "t"
+    TLink(number(p[2]), number(p[3]))
+  else
+    throw(ArgumentError("unknown link $spec: use independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone"))
+  end
+end
+
+"""
+    link_spec(link) -> String
+
+The text that `parse_link` reads back as `link`, such as `gaussian:0.25`.
+"""
+link_spec(::Independent) = "independent"
+link_spec(::Comonotone) = "comonotone"
+link_spec(::Countermonotone) = "countermonotone"
+link_spec(l::GaussianLink) = "gaussian:$(l.rho)"
+link_spec(l::TLink) = "t:$(l.rho):$(l.df)"
+
+"""
+    assumed_link(a) -> Link
+
+The link that the assumptions' `link.type`, `link.rho` and
+`link.degrees_of_freedom` describe.
+"""
+function assumed_link(a::Assumptions)
+  t = a["link.type"]
+  t == "independent" ? Independent() :
+  t == "comonotone" ? Comonotone() :
+  t == "countermonotone" ? Countermonotone() :
+  t == "gaussian" ? GaussianLink(num(a, "link.rho")) :
+  t == "t" ? TLink(num(a, "link.rho"), num(a, "link.degrees_of_freedom")) :
+  throw(ArgumentError("unknown link.type $t"))
+end
+
+"""
+    net_premiums(a; cover = true) -> [property, liability]
+
+Gross premium less the reinsurance premium, which only property pays. Without
+the cover, net premium is gross premium.
+"""
+function net_premiums(a::Assumptions; cover::Bool = true)::Vector{Float64}
+  p = num(a, "premium.property.gross") - (cover ? num(a, "reinsurance.property.premium") : 0.0)
+  [p, num(a, "premium.liability.gross")]
+end
+
+"""
+    run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads()) -> Years
+
+One whole run. Simulate gross losses with `simulate_losses`, apply the
+property `Layer` to each year's catastrophe loss (skipped if `cover` is
+false), then pair the two classes' years with `link_years`, seeded from
+`seed`. Liability buys no cover, so its net loss is its gross loss.
+"""
+function run_model(a::Assumptions; years::Integer, seed::Integer,
+                   link::Link = assumed_link(a), cover::Bool = true,
+                   ntasks::Integer = Threads.nthreads())::Years
+  s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
+  gross = s.attritional .+ s.large .+ s.catastrophe
+  net = copy(gross)
+  if cover
+    l = Layer(num(a, "reinsurance.property.retention"), num(a, "reinsurance.property.limit"))
+    net[:, 1] .-= recovery.(l, s.catastrophe[:, 1])
+  end
+  link_years(Years(copy(s.classes), gross, net), link; seed = seed)
+end
+
+"""
+    write_years(path, y::Years)
+
+Write `y` in the layout that `read_years` reads: a header
+`year,<class>_gross,<class>_net,...` and one row per simulated year, numbered
+from 1. Each number is written in full, so reading it back gives the same
+`Float64`.
+"""
+function write_years(path::AbstractString, y::Years)
+  size(y.gross) == size(y.net) && size(y.gross, 2) == length(y.classes) ||
+    throw(ArgumentError("gross, net and classes do not match"))
+  open(path, "w") do io
+    print(io, "year")
+    for c in y.classes
+      print(io, ",", c, "_gross,", c, "_net")
+    end
+    println(io)
+    for i in 1:size(y.gross, 1)
+      print(io, i)
+      for j in 1:length(y.classes)
+        print(io, ",", y.gross[i, j], ",", y.net[i, j])
+      end
+      println(io)
+    end
+  end
+  path
+end
+
+"""
+    capital_summary(a, y; cover = true) -> Vector{Pair{String, Float64}}
+
+The figures that `scripts/run_model.jl` prints, in order: net premium, the
+99.5% VaR and TVaR of the total net loss, required capital on each measure,
+each class's co-TVaR allocated capital, and the plan's and the model's loss
+ratios by class.
+"""
+function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
+  p = 0.995
+  premiums = net_premiums(a; cover = cover)
+  total = vec(sum(y.net; dims = 2))
+  al = allocated_capital(y.net, premiums, p)
+  r = loss_ratios(a)
+  ["premium_net" => sum(premiums),
+   "var995" => value_at_risk(total, p),
+   "tvar995" => tail_value_at_risk(total, p),
+   "required_capital_var995" => required_capital(total, sum(premiums), p; measure = :var),
+   "required_capital_tvar995" => required_capital(total, sum(premiums), p),
+   "allocated_tvar995_property" => al[1],
+   "allocated_tvar995_liability" => al[2],
+   "plan_loss_ratio_property" => r.plan[1],
+   "model_loss_ratio_property" => r.model[1],
+   "plan_loss_ratio_liability" => r.plan[2],
+   "model_loss_ratio_liability" => r.model[2]]
+end
+
+"""
+    fixed(x, digits) -> String
+
+`x` rounded to `digits` decimal places (halves away from zero) and written
+with exactly that many, such as `fixed(24, 1) == "24.0"`.
+"""
+function fixed(x::Real, digits::Integer)
+  isfinite(x) || return string(x)
+  digits >= 0 || throw(ArgumentError("digits must be at least 0"))
+  s = 10^digits
+  r = round(Int, abs(x) * s, RoundNearestTiesAway)
+  body = digits == 0 ? string(r) : string(div(r, s), ".", lpad(rem(r, s), digits, '0'))
+  (x < 0 && r != 0 ? "-" : "") * body
 end
 
 end

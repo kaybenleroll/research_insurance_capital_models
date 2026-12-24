@@ -63,3 +63,140 @@ end
   x = rand(Xoshiro(1), d, 1_000_000)
   @test isapprox(value_at_risk(x, 0.99), quantile(d, 0.99); rtol = 1e-2)
 end
+
+@testset "Reinsurance layer" begin
+  @test fieldnames(Layer) == (:retention, :limit)
+  l = Layer(30, 40)
+  @test [recovery(l, x) for x in (0, 30, 58, 70, 82)] == [0, 0, 28, 40, 40]
+  @test recovery.(l, [58, 82]) == [28, 40]
+  @test recovery(l, 58) isa Float64
+  @test [recovery(Layer(10, 5), x) for x in (3, 10, 12, 15, 100)] == [0, 0, 2, 5, 5]
+  @test recovery(Layer(30.5, 40), 50.25) ≈ 19.75
+  @test recovery(Layer(0, Inf), 12) == 12
+  @test_throws ArgumentError Layer(-1, 40)
+  @test_throws ArgumentError Layer(30, -1)
+end
+
+@testset "Twenty years without the cover" begin
+  l = Layer(30, 40)
+  g = vec(sum(y.gross, dims = 2))
+  n = vec(sum(y.net, dims = 2))
+  # Section 6.3: catastrophe losses of 58 and 82 in years 19 and 20
+  @test y.gross[19, 1] - y.net[19, 1] == recovery(l, 58)
+  @test y.gross[20, 1] - y.net[20, 1] == recovery(l, 82)
+  @test g[19] - n[19] == recovery(l, 58)
+  @test g[20] - n[20] == recovery(l, 82)
+  @test y.gross[1:18, 1] == y.net[1:18, 1]
+  # Section 4.2 table: without the cover, and with it
+  @test g[18] == 138 && g[19] == 134 && g[20] == 161
+  @test n[18] == 138 && n[19] == 106 && n[20] == 121
+  @test tail_value_at_risk(g, 0.9) ≈ 149.5
+  @test tail_value_at_risk(n, 0.9) ≈ 129.5
+  @test required_capital(g, 95.4, 0.9) ≈ 54.1
+  @test required_capital(n, 90, 0.9) ≈ 39.5
+  @test 95.4 - sum(g) / 20 ≈ 11.5
+  @test 90 - sum(n) / 20 ≈ 9.5
+  # The cover costs 5.4 and recovers 3.4 on average
+  @test sum(g .- n) / 20 ≈ 3.4
+end
+
+@testset "Link scores" begin
+  cor2(s) = (x = s[:, 1]; z = s[:, 2]; mx = sum(x) / length(x); mz = sum(z) / length(z);
+             sum((x .- mx) .* (z .- mz)) / sqrt(sum((x .- mx) .^ 2) * sum((z .- mz) .^ 2)))
+  s = link_scores(Independent(), 200_000; seed = 1)
+  @test s isa Matrix{Float64} && size(s) == (200_000, 2)
+  @test abs(cor2(s)) < 0.01
+  @test abs(cor2(link_scores(GaussianLink(0.5), 200_000; seed = 2)) - 0.5) < 0.01
+  s = link_scores(Comonotone(), 50; seed = 1)
+  @test sortperm(s[:, 1]) == sortperm(s[:, 2])
+  s = link_scores(Countermonotone(), 50; seed = 1)
+  @test sortperm(s[:, 1]) == reverse(sortperm(s[:, 2]))
+  @test link_scores(TLink(0.5, 5), 100; seed = 3) == link_scores(TLink(0.5, 5), 100; seed = 3)
+  @test link_scores(Independent(), 100; seed = 3) != link_scores(Independent(), 100; seed = 4)
+  @test link_scores(GaussianLink(0), 100; seed = 3) == link_scores(Independent(), 100; seed = 3)
+  @test all(isfinite, link_scores(TLink(0.5, 2.5), 1000; seed = 1))
+  @test_throws ArgumentError GaussianLink(1.5)
+  @test_throws ArgumentError TLink(2, 5)
+  @test_throws ArgumentError TLink(0.5, 0)
+  @test_throws ArgumentError TLink(0.5, Inf)
+  @test_throws ArgumentError TLink(0.5, 0.05)
+  @test TLink(0.5, 0.1) isa TLink
+  # Section 7.2 table: both beyond their own 1 in 100
+  n = 1_000_000
+  function joint(l)
+    s = link_scores(l, n; seed = 7)
+    a = sort(s[:, 1])[990_000]
+    b = sort(s[:, 2])[990_000]
+    count(i -> s[i, 1] > a && s[i, 2] > b, 1:n) / n
+  end
+  @test abs(joint(Independent()) - 0.0001) < 0.00005
+  @test abs(joint(GaussianLink(0.5)) - 0.00129) < 0.0002   # about 1 in 770
+  @test abs(joint(TLink(0.5, 5)) - 0.0026) < 0.0003        # about 1 in 385
+end
+
+@testset "Chi-square draws" begin
+  r = CapitalModel.seeded_rng(11)
+  for df in (5.0, 2.5, 0.6)
+    x = [CapitalModel.rand_chisq(r, df) for _ in 1:200_000]
+    m = sum(x) / length(x)
+    @test abs(m - df) < 0.03 * df
+    @test abs(sum((x .- m) .^ 2) / length(x) - 2df) < 0.1 * df
+  end
+end
+
+
+@testset "link_years on small tables" begin
+  a = Years(["a", "b"], [1.0 10; 2 20; 3 30; 4 40], [1.0 9; 2 18; 3 27; 4 36])
+  z = link_years(a, Comonotone(); seed = 1)
+  @test z.classes == a.classes
+  @test z.gross[:, 1] == a.gross[:, 1] && z.net[:, 1] == a.net[:, 1]
+  @test z.gross[:, 2] == [10, 20, 30, 40] && z.net[:, 2] == [9, 18, 27, 36]
+  z = link_years(a, Countermonotone(); seed = 1)
+  @test z.gross[:, 2] == [40, 30, 20, 10] && z.net[:, 2] == [36, 27, 18, 9]
+  b = Years(["a", "b"], [3.0 20; 1 40; 4 10; 2 30], [3.0 19; 1 39; 4 9; 2 29])
+  z = link_years(b, Comonotone(); seed = 1)
+  @test z.gross[:, 2] == [30, 10, 40, 20] && z.net[:, 2] == [29, 9, 39, 19]
+  z = link_years(b, Countermonotone(); seed = 1)
+  @test z.gross[:, 2] == [20, 40, 10, 30] && z.net[:, 2] == [19, 39, 9, 29]
+  # Rows move whole: ranks are on gross, and net goes with its gross
+  d = Years(["a", "b"], hcat([1.0, 2, 3], [30.0, 10, 20]), hcat([1.0, 2, 3], [10.0, 30, 20]))
+  z = link_years(d, Comonotone(); seed = 1)
+  @test z.gross[:, 2] == [10, 20, 30] && z.net[:, 2] == [30, 20, 10]
+  @test link_years(Years(["a", "b"], ones(3, 2), ones(3, 2)), Independent(); seed = 1) isa Years
+  @test_throws ArgumentError link_years(Years(["a"], ones(3, 1), ones(3, 1)), Independent(); seed = 1)
+  @test_throws ArgumentError link_years(Years(["a", "b", "c"], ones(3, 3), ones(3, 3)), Independent(); seed = 1)
+end
+
+@testset "link_years on the twenty years" begin
+  K(z) = required_capital(vec(sum(z.net, dims = 2)), 90, 0.9)
+  v = copy(y.net)
+  # Section 7.1 table
+  z = link_years(y, Comonotone(); seed = 1)
+  @test tail_value_at_risk(vec(sum(z.net, dims = 2)), 0.9) ≈ 147.5
+  @test K(z) ≈ 57.5
+  @test allocated_capital(z.net, [50, 40], 0.9) ≈ [30, 27.5]
+  @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
+  z = link_years(y, Countermonotone(); seed = 1)
+  @test K(z) ≈ 20.0
+  @test maximum(vec(sum(z.net, dims = 2))) == 110
+  @test allocated_capital(z.net, [50, 40], 0.9) ≈ [10, 10]
+  @test sortperm(z.gross[:, 2]) == reverse(sortperm(z.gross[:, 1]))
+  for l in (Independent(), GaussianLink(0.5), TLink(0.5, 5), Comonotone(), Countermonotone())
+    z = link_years(y, l; seed = 2)
+    @test z.gross[:, 1] == y.gross[:, 1] && z.net[:, 1] == y.net[:, 1]
+    @test sort(z.net[:, 2]) == sort(y.net[:, 2])
+    @test sort(z.gross[:, 2]) == sort(y.gross[:, 2])
+  end
+  p = link_years(y, GaussianLink(0.5); seed = 3)
+  q = link_years(y, GaussianLink(0.5); seed = 3)
+  @test p.gross == q.gross && p.net == q.net
+  @test link_years(y, Independent(); seed = 1).net != link_years(y, Independent(); seed = 2).net
+  @test y.net == v   # the input is not changed
+  # Swap only the liability losses of years 18 and 20
+  s = copy(y.net)
+  s[18, 2], s[20, 2] = s[20, 2], s[18, 2]
+  @test required_capital(vec(sum(s, dims = 2)), 90, 0.9) ≈ 48
+  # Average over many independent shuffles: TVaR 124.0, capital 34.0
+  m = sum(K(link_years(y, Independent(); seed = i)) for i in 1:20000) / 20000
+  @test abs(m - 34.0) < 0.3
+end

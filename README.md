@@ -83,6 +83,19 @@ net loss in the years that make up the total's tail, less that class's net
 premium (section 4.3). The parts add up to the whole. There is no split of the
 VaR figure.
 
+**Simulation error.** A figure from simulated years is itself an estimate: a
+different seed gives a slightly different VaR or TVaR (section 8.4). So
+`scripts/run_model.jl` also prints a 95% range for the 99.5% VaR and TVaR,
+from 10 seeds: it repeats the whole run, with the same number of years, link
+and cover, at seeds `seed` to `seed + 9`. The range is the figure of the run at
+`seed`, plus or minus the 97.5% point of the t distribution with 9 degrees of
+freedom times the standard deviation of the 10 runs' figures. It is not
+divided by the square root of 10, because it describes one run's figure, not
+the average of the 10. The range measures simulation error only: it says
+nothing about parameter or model uncertainty, which come from the
+assumptions and the choice of model, and which more simulated years cannot
+reduce.
+
 **Running it.** Through `just`, which runs each script in the project image:
 
 ```sh
@@ -100,7 +113,10 @@ and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, Julia version, code version, image and the SHA-256 of the assumptions
 file, so that the run can be repeated. It prints net premium, the 99.5% VaR
 and TVaR, required capital on each, the allocated capital by class, and the
-plan's and model's loss ratios.
+plan's and model's loss ratios, then `var995_low`, `var995_high`,
+`tvar995_low` and `tvar995_high`, the 95% range of each figure from 10 seeds
+(see "Simulation error" above). The range takes ten whole runs, so the script
+takes about eleven times as long as a single run.
 
 `scripts/compare_links.jl` prints a CSV table of required capital and its
 split under each link. With `--table` it uses the twenty years of section 1.2

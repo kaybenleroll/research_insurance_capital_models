@@ -350,3 +350,30 @@ end
   @test y.classes == ["a", "b"]
   @test y.gross isa Matrix{Float64}
 end
+
+@testset "seed_range known answers" begin
+  near(x, z) = all(abs.(collect(x) .- collect(z)) .< 0.001)
+  @test near(seed_range(100, 1:10), (93.151, 106.849))
+  @test near(seed_range(100, 1:10; level = 0.9), (94.450, 105.550))
+  @test near(seed_range(10, [2.0, 4.0]), (-7.969, 27.969))
+  @test seed_range(7, [3.0, 3.0, 3.0]) == (7.0, 7.0)
+  @test seed_range(100, 1:10) isa Tuple{Float64, Float64}
+  @test_throws ArgumentError seed_range(1, [1.0])
+  @test_throws ArgumentError seed_range(1, Float64[])
+  @test_throws ArgumentError seed_range(1, [1.0, 2.0]; level = 1)
+end
+
+@testset "simulation_range" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  r = simulation_range(a; years = 2000, seed = 4, link = Comonotone(), cover = false, batches = 3)
+  ts = [vec(sum(run_model(a; years = 2000, seed = s, link = Comonotone(), cover = false).net, dims = 2))
+        for s in 4:6]
+  v = [value_at_risk(x, 0.995) for x in ts]
+  w = [tail_value_at_risk(x, 0.995) for x in ts]
+  @test r.var995 == seed_range(v[1], v)
+  @test r.tvar995 == seed_range(w[1], w)
+  @test r.var995[1] < v[1] < r.var995[2] && r.tvar995[1] < w[1] < r.tvar995[2]
+  @test r == simulation_range(a; years = 2000, seed = 4, link = Comonotone(), cover = false, batches = 3)
+  @test keys(simulation_range(a; years = 500, seed = 1)) == (:var995, :tvar995)
+  @test_throws ArgumentError simulation_range(a; years = 500, seed = 1, batches = 1)
+end

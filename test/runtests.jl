@@ -63,3 +63,39 @@ end
   x = rand(Xoshiro(1), d, 1_000_000)
   @test isapprox(value_at_risk(x, 0.99), quantile(d, 0.99); rtol = 1e-2)
 end
+
+@testset "Reinsurance layer" begin
+  @test fieldnames(Layer) == (:retention, :limit)
+  l = Layer(30, 40)
+  @test [recovery(l, x) for x in (0, 30, 58, 70, 82)] == [0, 0, 28, 40, 40]
+  @test recovery.(l, [58, 82]) == [28, 40]
+  @test recovery(l, 58) isa Float64
+  @test [recovery(Layer(10, 5), x) for x in (3, 10, 12, 15, 100)] == [0, 0, 2, 5, 5]
+  @test recovery(Layer(30.5, 40), 50.25) ≈ 19.75
+  @test recovery(Layer(0, Inf), 12) == 12
+  @test_throws ArgumentError Layer(-1, 40)
+  @test_throws ArgumentError Layer(30, -1)
+end
+
+@testset "Twenty years without the cover" begin
+  l = Layer(30, 40)
+  g = vec(sum(y.gross, dims = 2))
+  n = vec(sum(y.net, dims = 2))
+  # Section 6.3: catastrophe losses of 58 and 82 in years 19 and 20
+  @test y.gross[19, 1] - y.net[19, 1] == recovery(l, 58)
+  @test y.gross[20, 1] - y.net[20, 1] == recovery(l, 82)
+  @test g[19] - n[19] == recovery(l, 58)
+  @test g[20] - n[20] == recovery(l, 82)
+  @test y.gross[1:18, 1] == y.net[1:18, 1]
+  # Section 4.2 table: without the cover, and with it
+  @test g[18] == 138 && g[19] == 134 && g[20] == 161
+  @test n[18] == 138 && n[19] == 106 && n[20] == 121
+  @test tail_value_at_risk(g, 0.9) ≈ 149.5
+  @test tail_value_at_risk(n, 0.9) ≈ 129.5
+  @test required_capital(g, 95.4, 0.9) ≈ 54.1
+  @test required_capital(n, 90, 0.9) ≈ 39.5
+  @test 95.4 - sum(g) / 20 ≈ 11.5
+  @test 90 - sum(n) / 20 ≈ 9.5
+  # The cover costs 5.4 and recovers 3.4 on average
+  @test sum(g .- n) / 20 ≈ 3.4
+end

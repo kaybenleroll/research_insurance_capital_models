@@ -262,3 +262,19 @@ end
   @test_throws ArgumentError simulate_losses(a; years = 10, seed = 1, ntasks = 0)
   @test_throws ArgumentError simulate_losses(a; years = -1, seed = 1)
 end
+
+@testset "link_years follows the scores" begin
+  n = 2000
+  rng = Xoshiro(1)
+  # Squares of normals: continuous, so every gross loss is distinct
+  y = Years(["a", "b"], hcat(randn(rng, n), randn(rng, n)) .^ 2,
+            hcat(randn(rng, n), randn(rng, n)) .^ 2)
+  @test allunique(y.gross[:, 1]) && allunique(y.gross[:, 2])
+  rk(v) = invperm(sortperm(v))
+  for (l, sd) in ((GaussianLink(0.6), 4), (GaussianLink(-0.6), 6), (TLink(0.6, 5), 5))
+    s = link_scores(l, n; seed = sd)
+    z = link_years(y, l; seed = sd)
+    @test sort(collect(zip(rk(z.gross[:, 1]), rk(z.gross[:, 2])))) ==
+          sort(collect(zip(rk(s[:, 1]), rk(s[:, 2]))))
+  end
+end

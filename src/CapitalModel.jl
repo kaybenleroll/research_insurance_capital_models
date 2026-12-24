@@ -1,7 +1,7 @@
 module CapitalModel
 
 export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
-  required_capital, allocated_capital,
+  required_capital, allocated_capital, var_band, allocate_var, allocated_var_capital,
   Layer, recovery,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
   link_scores, link_years,
@@ -168,6 +168,65 @@ function allocated_capital(losses::AbstractMatrix{<:Real},
   length(premiums) == size(losses, 2) ||
     throw(ArgumentError("need one premium per class"))
   allocate_tvar(losses, p) .- premiums
+end
+
+"""
+    var_band(n, p) -> UnitRange{Int}
+
+The band of ranks (rank 1 is the smallest) that spread VaR averages over:
+from `ceil(n p - h)` to `ceil(n p + h)`, with `h = 1.96 sqrt(n p (1 - p))`,
+kept within 1 to `n` (`docs/capital-models.md` section 8.4). For 100,000
+values at 0.995 it is `99457:99544`.
+"""
+function var_band(n::Integer, p::Real)
+  0 < p < 1 || throw(ArgumentError("p must lie strictly between 0 and 1, got $p"))
+  n > 0 || throw(ArgumentError("need at least one value"))
+  h = 1.96 * sqrt(n * p * (1 - p))
+  lo = clamp(ceil(Int, n * p - h - TOL), 1, n)
+  hi = clamp(ceil(Int, n * p + h - TOL), 1, n)
+  lo:hi
+end
+
+"""
+    allocate_var(losses, p; ranks = var_band(size(losses, 1), p)) -> Vector{Float64}
+
+Spread VaR (`docs/capital-models.md` sections 7.4 and 8.4). Rows of `losses`
+are simulated years and columns are classes. Each class's loss is averaged over
+the years whose total has a rank in `ranks` (rank 1 is the smallest total),
+then the averages are scaled to add up to `value_at_risk` of the total. Years
+with the same total are averaged, so row order makes no difference.
+"""
+function allocate_var(losses::AbstractMatrix{<:Real}, p::Real;
+                      ranks::AbstractUnitRange{<:Integer} = var_band(size(losses, 1), p))::Vector{Float64}
+  n = size(losses, 1)
+  t = vec(sum(losses; dims = 2))
+  v = value_at_risk(t, p)
+  (!isempty(ranks) && first(ranks) >= 1 && last(ranks) <= n) ||
+    throw(ArgumentError("ranks must be a non-empty range within 1:$n, got $ranks"))
+  o = sortperm(t)
+  s = t[o]
+  m = zeros(size(losses, 2))
+  for k in ranks
+    g = o[searchsortedfirst(s, s[k]):searchsortedlast(s, s[k])]   # rows tied at rank k
+    m .+= vec(sum(losses[g, :]; dims = 1)) ./ length(g)
+  end
+  m ./= length(ranks)
+  b = sum(m)
+  b != 0 || throw(ArgumentError("the band's average total is zero, so it cannot be scaled to the VaR"))
+  m .* (v / b)
+end
+
+"""
+    allocated_var_capital(losses, premiums, p) -> Vector{Float64}
+
+Each class's spread VaR at level `p` (see `allocate_var`) less its premium. The
+parts add up to `required_capital(total, sum(premiums), p; measure = :var)`.
+"""
+function allocated_var_capital(losses::AbstractMatrix{<:Real},
+                               premiums::AbstractVector{<:Real}, p::Real)::Vector{Float64}
+  length(premiums) == size(losses, 2) ||
+    throw(ArgumentError("need one premium per class"))
+  allocate_var(losses, p) .- premiums
 end
 
 # The model's one reinsurance contract covers property only, and applies to the
@@ -676,7 +735,8 @@ end
 
 The figures that `scripts/run_model.jl` prints, in order: net premium, the
 99.5% VaR and TVaR of the total net loss, required capital on each measure,
-each class's co-TVaR allocated capital, and the plan's and the model's loss
+each class's co-TVaR allocated capital, then each class's spread VaR allocated
+capital, and the plan's and the model's loss
 ratios by class.
 """
 function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
@@ -684,6 +744,7 @@ function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
   premiums = net_premiums(a; cover = cover)
   total = vec(sum(y.net; dims = 2))
   al = allocated_capital(y.net, premiums, p)
+  av = allocated_var_capital(y.net, premiums, p)
   r = loss_ratios(a)
   ["premium_net" => sum(premiums),
    "var995" => value_at_risk(total, p),
@@ -692,6 +753,8 @@ function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
    "required_capital_tvar995" => required_capital(total, sum(premiums), p),
    "allocated_tvar995_property" => al[1],
    "allocated_tvar995_liability" => al[2],
+   "allocated_var995_property" => av[1],
+   "allocated_var995_liability" => av[2],
    "plan_loss_ratio_property" => r.plan[1],
    "model_loss_ratio_property" => r.model[1],
    "plan_loss_ratio_liability" => r.plan[2],

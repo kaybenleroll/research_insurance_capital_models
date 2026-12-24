@@ -4,8 +4,9 @@
 #   julia --project=. scripts/compare_links.jl --table
 #   julia --project=. scripts/compare_links.jl [--years N] [--seed S]
 #
-# Prints CSV to standard output. `property` and `liability` are co-TVaR
-# allocated capital (empty for var995); `*_standalone` is the same measure of
+# Prints CSV to standard output. `property` and `liability` are allocated
+# capital, each class's share less its net premium: co-TVaR for the tvar rows
+# and spread VaR for the var995 rows. `*_standalone` is the same measure of
 # that class's own net loss, with no premium deducted. Money is in GBP
 # millions, to one decimal. See README.md.
 
@@ -49,11 +50,10 @@ end
 
 f1(x) = CapitalModel.fixed(x, 1)
 
-# One CSV row. `alloc` is nothing for a measure with no split.
+# One CSV row.
 row(link, measure, required, alloc, standalone) =
   join([link, measure, f1(required),
-        alloc === nothing ? "" : f1(alloc[1]),
-        alloc === nothing ? "" : f1(alloc[2]),
+        f1(alloc[1]), f1(alloc[2]),
         f1(standalone[1]), f1(standalone[2])], ",")
 
 # The twenty years of section 1.2, at 90%, with net premiums of 50 and 40.
@@ -98,7 +98,8 @@ function model_rows(years, seed)
                      [tail_value_at_risk(y.net[:, j], p) for j in 1:2]))
     end
     push!(out, row(spec, "var995",
-                   required_capital(total, sum(premiums), 0.995; measure = :var), nothing,
+                   required_capital(total, sum(premiums), 0.995; measure = :var),
+                   allocated_var_capital(y.net, premiums, 0.995),
                    [value_at_risk(y.net[:, j], 0.995) for j in 1:2]))
   end
   out

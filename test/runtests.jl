@@ -2,6 +2,7 @@ using CapitalModel
 using Test
 using Distributions
 using Random
+using TOML
 
 @testset "CapitalModel" begin
   @test isdefined(CapitalModel, :CapitalModel)
@@ -199,4 +200,65 @@ end
   # Average over many independent shuffles: TVaR 124.0, capital 34.0
   m = sum(K(link_years(y, Independent(); seed = i)) for i in 1:20000) / 20000
   @test abs(m - 34.0) < 0.3
+end
+
+@testset "Assumptions" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  a = load_assumptions(path)
+  @test a isa Assumptions
+  @test length(a.entries) == 24
+  @test a["own_funds"] == 60
+  @test a["link.type"] == "gaussian"
+  @test all(e -> e["invented"] === true, values(a.entries))
+  r = loss_ratios(a)
+  @test r.plan ≈ [0.85, 0.82]
+  @test r.model ≈ [49.35 / 55.4, 34.55 / 40]
+  # Broken copies of the file must be refused
+  function broken(f)
+    t = TOML.parsefile(path)
+    f(t["assumption"])
+    p = tempname()
+    open(io -> TOML.print(io, t), p, "w")
+    p
+  end
+  @test_throws ArgumentError load_assumptions(broken(e -> push!(e, copy(e[1]))))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[2], "owner")))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[3], "id")))
+  @test_throws ArgumentError load_assumptions(broken(e -> deleteat!(e, 1)))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["id"] = "own_fund")))
+  @test_throws ArgumentError load_assumptions(broken(e -> delete!(e[end], "gap_reason")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["invented"] = "yes")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (e[1]["value"] = -1)))
+  entry(e, id) = only(filter(x -> x["id"] == id, e))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.type")["value"] = "clayton")))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.rho")["value"] = 1.5)))
+  @test_throws ArgumentError load_assumptions(broken(e -> (entry(e, "link.degrees_of_freedom")["value"] = 0)))
+  # A negative link is a valid assumption
+  @test load_assumptions(broken(e -> (entry(e, "link.rho")["value"] = -0.25)))["link.rho"] == -0.25
+end
+
+@testset "simulate_losses" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  s = simulate_losses(a; years = 20_000, seed = 1)
+  @test s isa Losses
+  @test s.classes == ["property", "liability"]
+  @test size(s.attritional) == size(s.large) == size(s.catastrophe) == (20_000, 2)
+  @test all(==(0), s.catastrophe[:, 2])
+  @test all(>(0), s.attritional)
+  @test all(>=(0), s.large) && all(>=(0), s.catastrophe)
+  m(x) = sum(x) / length(x)
+  g = s.attritional .+ s.large .+ s.catastrophe
+  @test abs(m(g[:, 1]) - 49.35) < 1.0
+  @test abs(m(g[:, 2]) - 34.55) < 0.6
+  @test abs(m(s.attritional[:, 1]) - 38) < 0.1
+  @test abs(m(s.catastrophe[:, 1]) - 7.35) < 0.8
+  # The same numbers however the work is split, and a short run is the start of a long one
+  h(z) = hcat(z.attritional, z.large, z.catastrophe)
+  x = h(simulate_losses(a; years = 300, seed = 4, ntasks = 1))
+  @test x == h(simulate_losses(a; years = 300, seed = 4, ntasks = 7))
+  @test x[1:100, :] == h(simulate_losses(a; years = 100, seed = 4, ntasks = 3))
+  @test x != h(simulate_losses(a; years = 300, seed = 5))
+  @test size(simulate_losses(a; years = 2, seed = 1, ntasks = 5).large) == (2, 2)
+  @test_throws ArgumentError simulate_losses(a; years = 10, seed = 1, ntasks = 0)
+  @test_throws ArgumentError simulate_losses(a; years = -1, seed = 1)
 end

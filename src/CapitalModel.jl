@@ -4,10 +4,13 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   required_capital, allocated_capital,
   Layer, recovery,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
-  link_scores, link_years
+  link_scores, link_years,
+  Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256
+using TOML
+using Distributions: LogNormal, Poisson
 
 """
     Years
@@ -227,8 +230,12 @@ end
 # of threads or on any global state. The four state words of the Xoshiro are
 # the SHA-256 of a text key that includes the seed, read as four big-endian
 # 64-bit words.
-function seeded_rng(seed::Integer)
-  h = sha256("CapitalModel.link_scores seed=$(seed)")
+seeded_rng(seed::Integer) = keyed_rng("CapitalModel.link_scores seed=$(seed)")
+
+# A generator whose four state words are the SHA-256 of `key`, read as four
+# big-endian 64-bit words.
+function keyed_rng(key::AbstractString)
+  h = sha256(key)
   w = ntuple(i -> foldl((a, b) -> (a << 8) | UInt64(b), h[8i-7:8i]; init = UInt64(0)), 4)
   Xoshiro(w...)
 end
@@ -326,6 +333,213 @@ function link_years(y::Years, link::Link; seed::Integer)::Years
   gross[:, 2] = y.gross[idx, 2]
   net[:, 2] = y.net[idx, 2]
   Years(copy(y.classes), gross, net)
+end
+
+
+# ---------------------------------------------------------------------------
+# Assumptions held as data (docs/capital-models.md sections 8.2 and 11.3)
+# ---------------------------------------------------------------------------
+
+# Every id that data/assumptions.toml must hold, once each, and no other.
+const ASSUMPTION_IDS = [
+  "own_funds",
+  "premium.property.gross", "premium.liability.gross",
+  "reinsurance.property.retention", "reinsurance.property.limit",
+  "reinsurance.property.premium",
+  "loss.property.attritional.mean", "loss.property.attritional.cv",
+  "loss.property.large.frequency", "loss.property.large.severity_mean",
+  "loss.property.large.severity_cv",
+  "loss.property.catastrophe.frequency", "loss.property.catastrophe.severity_mean",
+  "loss.property.catastrophe.severity_cv",
+  "loss.liability.attritional.mean", "loss.liability.attritional.cv",
+  "loss.liability.large.frequency", "loss.liability.large.severity_mean",
+  "loss.liability.large.severity_cv",
+  "link.type", "link.rho", "link.degrees_of_freedom",
+  "plan.property.loss_ratio", "plan.liability.loss_ratio",
+]
+
+# The fields every entry must have.
+const ASSUMPTION_FIELDS = ["id", "value", "unit", "owner", "reason",
+                           "alternatives", "disproof", "invented"]
+
+const LINK_TYPES = ["independent", "gaussian", "t", "comonotone", "countermonotone"]
+
+"""
+    Assumptions
+
+The insurer's assumptions as read by `load_assumptions`: one entry (a `Dict`
+of its fields) per id. `a[id]` is the entry's `value`.
+"""
+struct Assumptions
+  entries::Dict{String, Dict{String, Any}}
+end
+
+Base.getindex(a::Assumptions, id::AbstractString) = a.entries[id]["value"]
+
+# A numeric assumption as Float64.
+num(a::Assumptions, id::AbstractString) = Float64(a[id])
+
+"""
+    load_assumptions(path) -> Assumptions
+
+Read a TOML file of `[[assumption]]` tables, each with `id`, `value`, `unit`,
+`owner`, `reason`, `alternatives` (an array), `disproof` and `invented` (a
+boolean). Plan loss ratios must also have `gap_reason`. Throws an
+`ArgumentError` if an entry lacks a field, if an id is repeated, missing or
+unknown, or if a value has the wrong type or is out of range.
+"""
+function load_assumptions(path::AbstractString)::Assumptions
+  t = TOML.parsefile(path)
+  list = get(t, "assumption", nothing)
+  list isa AbstractVector ||
+    throw(ArgumentError("$path: no [[assumption]] tables"))
+  entries = Dict{String, Dict{String, Any}}()
+  for (i, e) in enumerate(list)
+    e isa AbstractDict || throw(ArgumentError("$path: assumption $i is not a table"))
+    for f in ASSUMPTION_FIELDS
+      haskey(e, f) || throw(ArgumentError("$path: assumption $i lacks the field $f"))
+    end
+    id = e["id"]
+    id isa String || throw(ArgumentError("$path: assumption $i has an id that is not text"))
+    haskey(entries, id) && throw(ArgumentError("$path: id $id is repeated"))
+    id in ASSUMPTION_IDS || throw(ArgumentError("$path: unknown id $id"))
+    for f in ("unit", "owner", "reason", "disproof")
+      e[f] isa String || throw(ArgumentError("$path: $id: $f must be text"))
+    end
+    e["alternatives"] isa AbstractVector ||
+      throw(ArgumentError("$path: $id: alternatives must be an array"))
+    e["invented"] isa Bool || throw(ArgumentError("$path: $id: invented must be true or false"))
+    if startswith(id, "plan.")
+      get(e, "gap_reason", nothing) isa String ||
+        throw(ArgumentError("$path: $id: a plan loss ratio needs a gap_reason"))
+    end
+    v = e["value"]
+    if id == "link.type"
+      v in LINK_TYPES ||
+        throw(ArgumentError("$path: link.type must be one of $(join(LINK_TYPES, ", ")), got $v"))
+    elseif id == "link.rho"
+      (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
+        throw(ArgumentError("$path: link.rho must be a number between -1 and 1, got $v"))
+    elseif id == "link.degrees_of_freedom"
+      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0.1) ||
+        throw(ArgumentError("$path: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"))
+    else
+      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0) ||
+        throw(ArgumentError("$path: $id: value must be a number of at least 0, got $v"))
+    end
+    entries[id] = Dict{String, Any}(e)
+  end
+  for id in ASSUMPTION_IDS
+    haskey(entries, id) || throw(ArgumentError("$path: id $id is missing"))
+  end
+  Assumptions(entries)
+end
+
+# Expected loss of a Poisson count of claims of mean size `severity_mean`.
+compound_mean(frequency, severity_mean) = frequency * severity_mean
+
+# Expected gross loss of each class, from the loss parameters alone.
+function expected_gross_losses(a::Assumptions)::Vector{Float64}
+  p = num(a, "loss.property.attritional.mean") +
+      compound_mean(num(a, "loss.property.large.frequency"), num(a, "loss.property.large.severity_mean")) +
+      compound_mean(num(a, "loss.property.catastrophe.frequency"), num(a, "loss.property.catastrophe.severity_mean"))
+  l = num(a, "loss.liability.attritional.mean") +
+      compound_mean(num(a, "loss.liability.large.frequency"), num(a, "loss.liability.large.severity_mean"))
+  [p, l]
+end
+
+"""
+    loss_ratios(a) -> (plan = [property, liability], model = [property, liability])
+
+The plan's loss ratios as given, beside the model's: expected gross loss,
+computed from the loss parameters, over gross premium. The simulation never
+reads a plan value (`docs/capital-models.md` section 10.1).
+"""
+function loss_ratios(a::Assumptions)
+  premium = [num(a, "premium.property.gross"), num(a, "premium.liability.gross")]
+  (plan = [num(a, "plan.property.loss_ratio"), num(a, "plan.liability.loss_ratio")],
+   model = expected_gross_losses(a) ./ premium)
+end
+
+# ---------------------------------------------------------------------------
+# Gross losses by class (docs/capital-models.md sections 6.1, 6.2 and 9.7)
+# ---------------------------------------------------------------------------
+
+"""
+    Losses
+
+Simulated gross losses. Rows are simulated years and columns are `classes`
+(property, then liability). `attritional`, `large` and `catastrophe` are the
+three kinds of loss; liability has no catastrophe loss, so its column is zero.
+"""
+struct Losses
+  classes::Vector{String}
+  attritional::Matrix{Float64}
+  large::Matrix{Float64}
+  catastrophe::Matrix{Float64}
+end
+
+# A lognormal with the given mean and coefficient of variation.
+function lognormal(mean::Float64, cv::Float64)
+  s2 = log(1 + cv^2)
+  LogNormal(log(mean) - s2 / 2, sqrt(s2))
+end
+
+# A Poisson count of claims with sizes drawn from `severity`, summed.
+function compound(rng, frequency::Poisson, severity::LogNormal)
+  k = rand(rng, frequency)
+  s = 0.0
+  for _ in 1:k
+    s += rand(rng, severity)
+  end
+  s
+end
+
+# The generator for one (seed, class, component, simulated year).
+loss_rng(seed, class, component, year) =
+  keyed_rng("CapitalModel.simulate_losses seed=$(seed) class=$(class) component=$(component) year=$(year)")
+
+"""
+    simulate_losses(a; years, seed, ntasks = Threads.nthreads()) -> Losses
+
+Simulate `years` years of gross loss for property and liability. Attritional
+loss is lognormal, set by its mean and cv. Large and catastrophe losses are a
+Poisson count of lognormal sizes, summed. Liability has no catastrophe loss.
+
+Each (seed, class, component, simulated year) has its own generator, built
+from the SHA-256 of a text key, so the result does not depend on `ntasks` or
+on the number of threads, and the first `n` years of a longer run equal an
+`n`-year run. The work is split into `ntasks` tasks of consecutive years.
+"""
+function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
+                         ntasks::Integer = Threads.nthreads())::Losses
+  years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  pa = lognormal(num(a, "loss.property.attritional.mean"), num(a, "loss.property.attritional.cv"))
+  pn = Poisson(num(a, "loss.property.large.frequency"))
+  ps = lognormal(num(a, "loss.property.large.severity_mean"), num(a, "loss.property.large.severity_cv"))
+  cn = Poisson(num(a, "loss.property.catastrophe.frequency"))
+  cs = lognormal(num(a, "loss.property.catastrophe.severity_mean"), num(a, "loss.property.catastrophe.severity_cv"))
+  la = lognormal(num(a, "loss.liability.attritional.mean"), num(a, "loss.liability.attritional.cv"))
+  ln = Poisson(num(a, "loss.liability.large.frequency"))
+  ls = lognormal(num(a, "loss.liability.large.severity_mean"), num(a, "loss.liability.large.severity_cv"))
+  att = zeros(years, 2)
+  lrg = zeros(years, 2)
+  cats = zeros(years, 2)           # the liability column stays zero
+  function fill_rows!(rows)
+    for i in rows
+      att[i, 1] = rand(loss_rng(seed, "property", "attritional", i), pa)
+      lrg[i, 1] = compound(loss_rng(seed, "property", "large", i), pn, ps)
+      cats[i, 1] = compound(loss_rng(seed, "property", "catastrophe", i), cn, cs)
+      att[i, 2] = rand(loss_rng(seed, "liability", "attritional", i), la)
+      lrg[i, 2] = compound(loss_rng(seed, "liability", "large", i), ln, ls)
+    end
+  end
+  # Consecutive blocks of years, one per task; every row is written by one task.
+  bounds = [div(years * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  Losses(["property", "liability"], att, lrg, cats)
 end
 
 end

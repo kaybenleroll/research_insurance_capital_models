@@ -21,5 +21,6 @@
       "chmod -R a+rX /opt/julia-depot"
     ]
   },
-  "merge_unprotected": true
+  "merge_unprotected": true,
+  "protected_paths": ["Justfile", "Containerfile"]
 }

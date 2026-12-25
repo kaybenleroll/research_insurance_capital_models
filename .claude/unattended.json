@@ -22,5 +22,5 @@
     ]
   },
   "merge_unprotected": true,
-  "protected_paths": ["Justfile", "Containerfile"]
+  "protected_paths": ["Justfile", "Containerfile", "Manifest.toml"]
 }

@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 38
+  @test length(a.entries) == 42
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -281,7 +281,7 @@ end
 
 @testset "run_model" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market", "default"])
+  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market", "default", "operational"])
   @test x isa Years
   @test x.classes == ["property", "liability"]
   @test size(x.gross) == size(x.net) == (3000, 2)
@@ -294,7 +294,7 @@ end
   s = simulate_losses(a; years = 3000, seed = 3)
   @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
   @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
-  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve", "market", "default"])
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve", "market", "default", "operational"])
   @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
   w = run_model(a; years = 3000, seed = 3, cover = false)
@@ -310,7 +310,7 @@ end
 
 @testset "write_years and the run summary" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market", "default"])
+  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market", "default", "operational"])
   p = tempname()
   write_years(p, y)
   r = read_years(p)
@@ -867,6 +867,54 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   t = TOML.parsefile(path)
   only(filter(e -> e["id"] == "credit.default_probability", t["assumption"]))["value"] = 1.5
+  q = tempname()
+  open(io -> TOML.print(io, t), q, "w")
+  @test_throws ArgumentError load_assumptions(q)
+end
+
+@testset "operational risk" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  with(kv...) = (b = deepcopy(a); foreach(p -> (b.entries[p[1]]["value"] = p[2]), kv); b)
+  m(x) = sum(x) / length(x)
+  @test [a["operational.frequency"], a["operational.typical_cost"], a["operational.severe_cost"],
+         a["operational.catastrophe_multiplier"]] == [0.1, 3, 15, 2]
+  # Half of all failures cost less than 3, and one in twenty more than 15
+  d = CapitalModel.operational_cost(a)
+  @test quantile(d, 0.5) ≈ 3 && quantile(d, 0.95) ≈ 15
+  @test_throws ArgumentError CapitalModel.operational_cost(with("operational.severe_cost" => 3))
+  @test_throws ArgumentError CapitalModel.operational_cost(with("operational.typical_cost" => 0))
+  # With the multiplier at 1: about 15.5 at 1 in 200 (section 6.7)
+  one = "operational.catastrophe_multiplier" => 1.0
+  n = 200_000
+  x = CapitalModel.operational_losses(with(one), zeros(n); seed = 3)
+  @test abs(value_at_risk(x, 0.995) - 15.46) < 1.2
+  @test minimum(x) == 0 && abs(m(x .> 0) - (1 - exp(-0.1))) < 0.003
+  # Twice as many failures in a year with a catastrophe loss
+  cat = repeat([0.0, 5.0], n ÷ 2)
+  y = CapitalModel.operational_losses(a, cat; seed = 3)
+  @test abs(m(y[cat .> 0] .> 0) - (1 - exp(-0.2))) < 0.005
+  @test abs(m(y[cat .== 0] .> 0) - (1 - exp(-0.1))) < 0.004
+  @test CapitalModel.operational_losses(with(one), cat; seed = 3) != y
+  @test CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 1) ==
+        CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 7)
+  # In the model: the last column, gross equal to net, never below 0
+  on = run_model(a; years = 4000, seed = 2)
+  j = findfirst(==("operational"), on.classes)
+  @test on.classes == ["property", "liability", "reserve_property", "reserve_liability",
+                       "market_assets", "market_reserves", "default", "operational"]
+  @test on.gross[:, j] == on.net[:, j] && minimum(on.net[:, j]) == 0
+  s = simulate_losses(a; years = 4000, seed = 2)
+  @test on.net[:, j] == CapitalModel.operational_losses(a, s.catastrophe[:, 1]; seed = 2)
+  # Switched off: no column, and the others unchanged
+  off = run_model(a; years = 4000, seed = 2, without = ["operational"])
+  @test off.classes == on.classes[1:(end - 1)]
+  @test on.gross[:, 1:(end - 1)] == off.gross && on.net[:, 1:(end - 1)] == off.net
+  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  @test CapitalModel.check_without(CapitalModel.RISKS) === nothing
+  # A severe cost no higher than the typical one is refused
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  t = TOML.parsefile(path)
+  only(filter(e -> e["id"] == "operational.severe_cost", t["assumption"]))["value"] = 2
   q = tempname()
   open(io -> TOML.print(io, t), q, "w")
   @test_throws ArgumentError load_assumptions(q)

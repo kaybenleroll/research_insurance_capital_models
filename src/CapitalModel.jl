@@ -14,7 +14,7 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
 using Random: Xoshiro, randn, rand
 using SHA: sha256
 using TOML
-using Distributions: LogNormal, Poisson, TDist, quantile
+using Distributions: LogNormal, Normal, Poisson, TDist, quantile
 
 """
     Years(classes, gross, net)
@@ -450,6 +450,8 @@ const ASSUMPTION_IDS = [
   "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
   "credit.default_probability", "credit.default_probability_stressed",
   "credit.loss_given_default",
+  "operational.frequency", "operational.typical_cost", "operational.severe_cost",
+  "operational.catastrophe_multiplier",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -537,7 +539,9 @@ function load_assumptions(path::AbstractString)::Assumptions
   for id in ASSUMPTION_IDS
     haskey(entries, id) || throw(ArgumentError("$path: id $id is missing"))
   end
-  Assumptions(entries)
+  a = Assumptions(entries)
+  check_operational(a; source = path)
+  a
 end
 
 # Expected loss of a Poisson count of claims of mean size `severity_mean`.
@@ -685,7 +689,7 @@ end
 include("Reserving.jl")
 
 # The risks that `without` can switch off.
-const RISKS = ["inflation", "reserve", "market", "default"]
+const RISKS = ["inflation", "reserve", "market", "default", "operational"]
 
 # Throw an ArgumentError unless every name in `without` is one of RISKS.
 function check_without(without)
@@ -857,6 +861,67 @@ function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
   out
 end
 
+# ---------------------------------------------------------------------------
+# Operational risk (docs/capital-models.md section 6.7)
+# ---------------------------------------------------------------------------
+
+# Throw an ArgumentError unless the operational costs can set a lognormal:
+# a typical cost above 0 and a severe cost above it.
+function check_operational(a::Assumptions; source = "assumptions")
+  t = num(a, "operational.typical_cost")
+  v = num(a, "operational.severe_cost")
+  t > 0 || throw(ArgumentError("$source: operational.typical_cost must be above 0, got $t"))
+  v > t || throw(ArgumentError("$source: operational.severe_cost ($v) must be above operational.typical_cost ($t)"))
+  nothing
+end
+
+"""
+    operational_cost(a) -> LogNormal
+
+The cost of one operational failure: lognormal, with half of the costs below
+`operational.typical_cost` (its median) and one in twenty above
+`operational.severe_cost` (its 95th percentile).
+"""
+function operational_cost(a::Assumptions)
+  check_operational(a)
+  t = num(a, "operational.typical_cost")
+  v = num(a, "operational.severe_cost")
+  LogNormal(log(t), (log(v) - log(t)) / quantile(Normal(), 0.95))
+end
+
+# The generator for one (seed, simulated year) of operational failures.
+operational_rng(seed, year) =
+  keyed_rng("CapitalModel.operational seed=$(seed) year=$(year)")
+
+"""
+    operational_losses(a, catastrophe; seed, ntasks = Threads.nthreads()) -> Vector{Float64}
+
+Each year's operational loss: a Poisson number of failures with mean
+`operational.frequency`, times `operational.catastrophe_multiplier` in a year
+whose catastrophe loss `catastrophe[i]` is above 0, each with a cost drawn from
+`operational_cost`. Each (seed, simulated year) has its own generator, so the
+result does not depend on the link, on inflation or on `ntasks`.
+"""
+function operational_losses(a::Assumptions, catastrophe::AbstractVector{<:Real}; seed::Integer,
+                            ntasks::Integer = Threads.nthreads())::Vector{Float64}
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  n = length(catastrophe)
+  lambda = num(a, "operational.frequency")
+  calm = Poisson(lambda)
+  strained = Poisson(lambda * num(a, "operational.catastrophe_multiplier"))
+  cost = operational_cost(a)
+  out = zeros(n)
+  function fill_rows!(rows)
+    for i in rows
+      out[i] = compound(operational_rng(seed, i), catastrophe[i] > 0 ? strained : calm, cost)
+    end
+  end
+  bounds = [div(n * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  out
+end
+
 # The generator of the link between one class's new business and its reserves.
 reserve_link_rng(seed, class) =
   keyed_rng("CapitalModel.reserve_link seed=$(seed) class=$(class)")
@@ -1018,10 +1083,14 @@ Unless `"default"` is in `without`, `default` follows: the part of the year's
 property recovery that the reinsurer never pays (`default_losses`). Its gross
 loss is 0. Without the cover there is no recovery, so it is 0 too.
 
-`without` takes `"inflation"`, `"reserve"`, `"market"` and `"default"`, and a
+Unless `"operational"` is in `without`, `operational` follows: the year's
+operational loss (`operational_losses`), with gross equal to net.
+
+`without` takes `"inflation"`, `"reserve"`, `"market"`, `"default"` and
+`"operational"`, and a
 risk that is switched off has no column. The columns are, in order: `property`,
 `liability`, `reserve_property`, `reserve_liability`, `market_assets`,
-`market_reserves`, `default`, each present only if its risks are on.
+`market_reserves`, `default`, `operational`, each present only if its risks are on.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
@@ -1074,6 +1143,10 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
     # Gross loss 0, net loss the part of the recovery never collected.
     add!("default", zeros(years),
          default_losses(a, s.catastrophe[:, 1], rec; seed = seed, ntasks = ntasks))
+  end
+  if !("operational" in without)
+    o = operational_losses(a, s.catastrophe[:, 1]; seed = seed, ntasks = ntasks)
+    add!("operational", o, o)
   end
   isempty(gcols) && return y
   Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))

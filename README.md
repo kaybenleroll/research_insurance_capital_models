@@ -11,7 +11,7 @@ and the tests in `test/`.
 ## Status
 
 A first, small model of premium risk on next year's business and reserve risk
-on old claims, market risk on the assets and the chance that the reinsurer fails, for an invented insurer with two classes of business, property
+on old claims, market risk on the assets, the chance that the reinsurer fails and operational risk, for an invented insurer with two classes of business, property
 and liability. Its purpose is to show how required
 capital, and its split between the classes, change when only the link between
 the classes changes. The background research is in
@@ -94,13 +94,13 @@ threads, and a shorter run's factors are the start of a longer run's.
 The same surprise also reaches the reserves (see "Reserves in the model"
 below). `without = ["inflation"]` (`--without inflation`) switches it off,
 and the reserves are then not inflated either;
-`--without inflation,reserve,market,default` gives exactly the figures from before inflation
+`--without inflation,reserve,market,default,operational` gives exactly the figures from before inflation
 was added.
 
 **Columns.** A run's results (`Years`, and `DIR/years.csv`) have one column per
 risk and class, each with a gross and a net loss. The columns are,
 in this order, `property`, `liability`, `reserve_property`,
-`reserve_liability`, `market_assets`, `market_reserves` and `default`, each
+`reserve_liability`, `market_assets`, `market_reserves`, `default` and `operational`, each
 present only if its risk is on. Every figure works
 on whatever columns are present, in any order. Required capital is on the
 total of all columns. The TVaR and VaR splits give each column a share,
@@ -152,7 +152,7 @@ just run scripts/run_model.jl --years 100000 --seed 2026
 just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
 just run scripts/run_model.jl --without inflation
 just run scripts/run_model.jl --without inflation,reserve
-just run scripts/run_model.jl --without market,default
+just run scripts/run_model.jl --without market,default,operational
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
 just run scripts/reserve_risk.jl --years 100000 --seed 2026
@@ -162,7 +162,7 @@ just run scripts/reserve_risk.jl --years 100000 --seed 2026
 2026), `--link SPEC` (`independent`, `gaussian:RHO`, `t:RHO:DF`, `comonotone`
 or `countermonotone`; default from the assumptions), `--no-cover`,
 `--without LIST` (risks to leave out, names separated by commas: `inflation`, `reserve`,
-`market` and `default`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by column, gross
+`market`, `default` and `operational`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by column, gross
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, without, Julia version, code version, image and the SHA-256 of the assumptions
 file and of `data/triangle_property.csv`, `data/triangle_liability.csv` and
@@ -175,10 +175,10 @@ spread VaR allocated capital line per column (`allocated_tvar995_<column>`,
 takes about eleven times as long as a single run.
 
 `scripts/compare_links.jl` prints a CSV table of required capital and its
-split under each link. It runs the model with the shared inflation, the reserves, market risk and reinsurer default off, so that
+split under each link. It runs the model with the shared inflation, the reserves, market risk, reinsurer default and operational risk off, so that
 only the link changes between its rows, and its figures will therefore not
 match those of `scripts/run_model.jl`, which has them all on unless given
-`--without inflation,reserve,market,default`. With `--table` it uses the twenty years of section 1.2
+`--without inflation,reserve,market,default,operational`. With `--table` it uses the twenty years of section 1.2
 at 90% (as given, countermonotone, the average of 20,000 independent pairings,
 and comonotone). Otherwise it runs the model once per link (countermonotone,
 independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%
@@ -329,8 +329,8 @@ there is no cover on old claims, so gross equals net.
 - `--without reserve` (`without = ["reserve"]`) removes both columns,
   and `market_reserves` with them, and leaves the other columns unchanged.
 
-With the defaults (100,000 years, seed 2026) and market risk and reinsurer default off
-(`--without market,default`), the reserves raise VaR from 174.1
+With the defaults (100,000 years, seed 2026) and market risk, reinsurer default and operational risk off
+(`--without market,default,operational`), the reserves raise VaR from 174.1
 to 190.6 and TVaR from 205.0 to 222.2, so required capital goes from 84.1 to
 100.6 on VaR and from 115.0 to 132.2 on TVaR. The own funds of 60
 (`own_funds`) are now well below required capital on both measures. The TVaR
@@ -405,25 +405,52 @@ Its mean is 0.02 and its largest loss 20. It still takes a share of capital,
 because its losses fall in catastrophe years, which are the years that set the
 capital: see "With every risk on" for that share.
 
+## Operational risk
+
+The loss from failed processes, people and systems (section 6.7).
+
+- The number of failures in a year is Poisson with mean 0.1
+  (`operational.frequency`), doubled in a year with any catastrophe loss
+  (`operational.catastrophe_multiplier`), because controls fail more often
+  under strain.
+- Each failure's cost is lognormal, set by two points: half cost less than 3
+  (`operational.typical_cost`), and one in twenty costs more than 15
+  (`operational.severe_cost`).
+- Gross equals net. The column has its own random stream, one generator per
+  (seed, simulated year), so the results are the same on any number of
+  threads and do not depend on the link or on inflation.
+- `--without operational` removes the column and leaves the others unchanged.
+
+With the multiplier at 1, the column's 99.5% VaR is about 15.5: the severe cost
+of 15, and a little more for years with two failures. Failures average 0.1 a
+year without a catastrophe and 0.2 in a year with one. At the defaults
+(multiplier 2; 100,000 years, seed 2026) the column has a mean of 0.58, a
+standard deviation of 2.80 and a 99.5% VaR of 16.9.
+
 ## With every risk on
 
 `julia --project=. -t auto scripts/run_model.jl` at the defaults gives a VaR of
-195.6 and a TVaR of 226.5, so required capital is 105.6 on VaR and 136.5 on
-TVaR. The risks on are premium, reserve, market and reinsurer default risk. The
-TVaR split is 54.1 property, 55.6 liability, 4.4 `reserve_property`, 16.9
-`reserve_liability`, 6.5 `market_assets`, −1.8 `market_reserves` and 0.9
-`default`. The 95% range is 193.6 to 197.5 for the VaR and 223.2 to 229.9 for
-the TVaR. The own funds of 60 remain well below required capital.
+197.2 and a TVaR of 228.1, so required capital is 107.2 on VaR and 138.1 on
+TVaR. The risks on are premium, reserve, market, reinsurer default and
+operational risk. The TVaR split is 53.9 property, 55.0 liability, 4.4
+`reserve_property`, 16.6 `reserve_liability`, 6.5 `market_assets`, −1.8
+`market_reserves`, 0.9 `default` and 2.6 `operational`. The VaR split is 34.3,
+40.8, 4.4, 18.0, 9.0, −2.5, 1.1 and 2.1. The 95% range is 195.6 to 198.8 for
+the VaR and 224.8 to 231.3 for the TVaR. The own funds of 60 are well below
+required capital on both measures.
 
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
   and none has been fitted or tested against experience.
-- **No operational risk.** There is no operational risk.
 - **Other debtors are not modelled.** Only the one reinsurer can fail. Brokers,
   agents and policyholders who owe money are not modelled, nor are disputes
   with the reinsurer or several reinsurers failing at once. Recoveries on past
   storms are taken as collected.
+- **No liquidity risk or cross-cutting scenarios.** The timing of cash (paying
+  gross claims before the reinsurer pays) and risks that cut across the model,
+  such as climate, cyber or legal change (section 6.7), are not modelled apart
+  from what the columns already hold.
 - **Bonds only, and one yield.** There are no shares, property or currency
   holdings. One yield moves all terms alike, with no mean reversion and no term
   structure, and the yield's own movement is invented.

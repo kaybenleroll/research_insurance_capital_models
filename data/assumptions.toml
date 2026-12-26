@@ -364,6 +364,46 @@ disproof = "Recoveries from failed reinsurers settling well away from half of wh
 invented = true
 
 [[assumption]]
+id = "operational.frequency"
+value = 0.1
+unit = "failures per year"
+owner = "Chief risk officer (invented role)"
+reason = "Section 6.7: experts expect a serious failure of processes, people or systems once in ten years. The number in a year is Poisson."
+alternatives = ["0.2, counting smaller failures as well", "0.05, for a firm with strong controls"]
+disproof = "The insurer's own loss events, or those of similar firms, showing serious failures much more or much less often than once in ten years."
+invented = true
+
+[[assumption]]
+id = "operational.typical_cost"
+value = 3
+unit = "GBP million per failure"
+owner = "Chief risk officer (invented role)"
+reason = "Half of all failures cost less than 3: the median of the lognormal cost, set by a typical and a severe cost (section 6.7). Invented."
+alternatives = ["1, if most failures are small", "5, if a typical failure is a large one"]
+disproof = "The insurer's scenario workshops, or loss events, putting the median cost of a serious failure well away from 3."
+invented = true
+
+[[assumption]]
+id = "operational.severe_cost"
+value = 15
+unit = "GBP million per failure"
+owner = "Chief risk officer (invented role)"
+reason = "Section 6.7: one failure in twenty costs 15 or more, the 95th percentile of the lognormal cost. With one failure in ten years, that is about 15 at 1 in 200."
+alternatives = ["25, a heavier tail", "10, a lighter one"]
+disproof = "The insurer's scenario workshops, or loss events, putting the 1-in-20 cost of a failure well away from 15."
+invented = true
+
+[[assumption]]
+id = "operational.catastrophe_multiplier"
+value = 2
+unit = "ratio (failures per year in a year with a catastrophe over other years)"
+owner = "Chief risk officer (invented role)"
+reason = "Controls fail more often under strain (section 6.7), so failures are twice as frequent in a year with any catastrophe loss. Invented."
+alternatives = ["1, failures unrelated to catastrophes", "3, for a firm whose claims systems are stretched by a storm"]
+disproof = "Loss events no more frequent in years with catastrophes than in others, or far more frequent than twice."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

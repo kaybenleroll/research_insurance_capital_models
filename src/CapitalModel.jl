@@ -740,6 +740,20 @@ function net_premiums(a::Assumptions; cover::Bool = true)::Vector{Float64}
 end
 
 """
+    column_premiums(a, classes; cover = true) -> Vector{Float64}
+
+One net premium per column of `classes`, by name: `property` and `liability`
+take theirs from `net_premiums`, and every other column takes 0. Throws an
+`ArgumentError` if a name is repeated.
+"""
+function column_premiums(a::Assumptions, classes::AbstractVector{<:AbstractString};
+                         cover::Bool = true)::Vector{Float64}
+  allunique(classes) || throw(ArgumentError("column names must differ, got $(join(classes, ", "))"))
+  p = net_premiums(a; cover = cover)
+  [c == "property" ? p[1] : c == "liability" ? p[2] : 0.0 for c in classes]
+end
+
+"""
     run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
               without = String[]) -> Years
 
@@ -810,30 +824,31 @@ end
 
 The figures that `scripts/run_model.jl` prints, in order: net premium, the
 99.5% VaR and TVaR of the total net loss, required capital on each measure,
-each class's co-TVaR allocated capital, then each class's spread VaR allocated
-capital, and the plan's and the model's loss
-ratios by class.
+the co-TVaR allocated capital of every column of `y` (`allocated_tvar995_<column>`),
+then its spread VaR allocated capital (`allocated_var995_<column>`), each in the
+order of `y.classes`, and the plan's and the model's loss ratios by class.
+`y` may have any columns, in any order. Premiums go by column name (see
+`column_premiums`): only `property` and `liability` take premium, so net
+premium is the sum over the columns present.
 """
 function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
   p = 0.995
-  premiums = net_premiums(a; cover = cover)
+  premiums = column_premiums(a, y.classes; cover = cover)
   total = vec(sum(y.net; dims = 2))
   al = allocated_capital(y.net, premiums, p)
   av = allocated_var_capital(y.net, premiums, p)
   r = loss_ratios(a)
-  ["premium_net" => sum(premiums),
-   "var995" => value_at_risk(total, p),
-   "tvar995" => tail_value_at_risk(total, p),
-   "required_capital_var995" => required_capital(total, sum(premiums), p; measure = :var),
-   "required_capital_tvar995" => required_capital(total, sum(premiums), p),
-   "allocated_tvar995_property" => al[1],
-   "allocated_tvar995_liability" => al[2],
-   "allocated_var995_property" => av[1],
-   "allocated_var995_liability" => av[2],
-   "plan_loss_ratio_property" => r.plan[1],
-   "model_loss_ratio_property" => r.model[1],
-   "plan_loss_ratio_liability" => r.plan[2],
-   "model_loss_ratio_liability" => r.model[2]]
+  vcat(["premium_net" => sum(premiums),
+        "var995" => value_at_risk(total, p),
+        "tvar995" => tail_value_at_risk(total, p),
+        "required_capital_var995" => required_capital(total, sum(premiums), p; measure = :var),
+        "required_capital_tvar995" => required_capital(total, sum(premiums), p)],
+       ["allocated_tvar995_$(c)" => al[j] for (j, c) in enumerate(y.classes)],
+       ["allocated_var995_$(c)" => av[j] for (j, c) in enumerate(y.classes)],
+       ["plan_loss_ratio_property" => r.plan[1],
+        "model_loss_ratio_property" => r.model[1],
+        "plan_loss_ratio_liability" => r.plan[2],
+        "model_loss_ratio_liability" => r.model[2]])
 end
 
 """

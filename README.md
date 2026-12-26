@@ -92,14 +92,25 @@ threads, and a shorter run's factors are the start of a longer run's.
 `without = ["inflation"]` (`--without inflation`) switches it off and gives
 exactly the figures from before it was added.
 
+**Columns.** A run's results (`Years`, and `DIR/years.csv`) have one column per
+risk and class, each with a gross and a net loss. For now the columns are
+`property` and `liability`, and later risks add their own. Every figure works
+on whatever columns are present, in any order. Required capital is on the
+total of all columns. The TVaR and VaR splits give each column a share,
+printed as `allocated_tvar995_<column>` and `allocated_var995_<column>`. The
+shares add up to required capital. Premiums go by column name, not position:
+only `property` and `liability` take premium (net 50 and 40), and every other
+column's premium is 0, so that column's share is its whole contribution to the
+tail.
+
 **VaR.** The 99.5% value at risk is the loss exceeded in one simulated year in
 200: the `ceil(n * 0.995)`-th smallest total net loss (section 2.2).
 
 **TVaR and the split.** The 99.5% tail value at risk is the average of the
 worst 0.5% of total net losses. Required capital is the VaR or TVaR less the
 total net premium of 90. The split by class is co-TVaR: each class's average
-net loss in the years that make up the total's tail, less that class's net
-premium (section 4.3). The parts add up to the whole.
+net loss in the years that make up the total's tail, less that column's net
+premium (see "Columns"; section 4.3). The parts add up to the whole.
 
 **The split of the VaR.** The 99.5% VaR is split by class by spread VaR, as
 Lloyd's does (sections 7.4 and 8.4). Rank the years by total net loss, rank 1
@@ -146,9 +157,9 @@ or `countermonotone`; default from the assumptions), `--no-cover`,
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, without, Julia version, code version, image and the SHA-256 of the assumptions
 file, so that the run can be repeated. It prints net premium, the 99.5% VaR
-and TVaR, required capital on each, the co-TVaR allocated capital by class and the
-spread VaR allocated capital by class (`allocated_var995_property` and
-`allocated_var995_liability`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,
+and TVaR, required capital on each, the one co-TVaR allocated capital line and one
+spread VaR allocated capital line per column (`allocated_tvar995_<column>`,
+`allocated_var995_<column>`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,
 `tvar995_low` and `tvar995_high`, the 95% range of each figure from 10 seeds
 (see "Simulation error" above). The range takes ten whole runs, so the script
 takes about eleven times as long as a single run.

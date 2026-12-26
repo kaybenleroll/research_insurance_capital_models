@@ -632,3 +632,36 @@ end
   s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
   @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
 end
+
+@testset "any set of columns" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  # 200 years whose total net loss is the year's number, split 0.5, 0.2, 0.3:
+  # the VaR is 199 (spread over ranks 198 to 200) and the TVaR 200
+  names = ["property", "x", "liability"]
+  w = (1:200) .* [0.5 0.2 0.3]
+  c = CapitalModel.capital_summary(a, Years(names, w, w))
+  v = Dict(c)
+  @test v["premium_net"] ≈ 90
+  @test v["required_capital_var995"] ≈ 109 && v["required_capital_tvar995"] ≈ 110
+  @test [v["allocated_tvar995_" * k] for k in names] ≈ [50, 40, 20]
+  @test [v["allocated_var995_" * k] for k in names] ≈ [49.5, 39.8, 19.7]
+  # One split per column, in the columns' order, and the shares add up
+  @test filter(k -> startswith(k, "allocated_"), first.(c)) ==
+        vcat("allocated_tvar995_" .* names, "allocated_var995_" .* names)
+  for m in ("tvar995", "var995")
+    @test sum(v["allocated_$(m)_" * k] for k in names) ≈ v["required_capital_" * m]
+  end
+  # Premiums go by name, not position: another order gives the same figures
+  o = [3, 1, 2]
+  u = Dict(CapitalModel.capital_summary(a, Years(names[o], w[:, o], w[:, o])))
+  @test keys(u) == keys(v) && all(k -> u[k] ≈ v[k], keys(v))
+  @test CapitalModel.column_premiums(a, ["x", "liability", "property"]) ≈ [0, 40, 50]
+  @test CapitalModel.column_premiums(a, ["property", "x", "liability"]; cover = false) ≈ [55.4, 0, 40]
+  @test Dict(CapitalModel.capital_summary(a, Years(names, w, w); cover = false))["premium_net"] ≈ 95.4
+  # Four columns, none of them premium-bearing beyond the two classes
+  q = hcat(w, (1:200) .* 0.1)
+  k = Dict(CapitalModel.capital_summary(a, Years(vcat(names, "y"), q, q)))
+  @test sum(k["allocated_tvar995_" * c] for c in vcat(names, "y")) ≈ k["required_capital_tvar995"]
+  @test k["allocated_tvar995_y"] ≈ 20 && k["allocated_var995_y"] ≈ 19.9
+  @test_throws ArgumentError CapitalModel.capital_summary(a, Years(["property", "property"], w[:, 1:2], w[:, 1:2]))
+end

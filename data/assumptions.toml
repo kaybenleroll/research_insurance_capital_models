@@ -224,6 +224,16 @@ disproof = "Joint extremes of the two classes much rarer or commoner than a t li
 invented = true
 
 [[assumption]]
+id = "economy.inflation.cv"
+value = 0.04
+unit = "ratio (standard deviation over mean)"
+owner = "Chief actuary (invented role)"
+reason = "Spread of the claims inflation surprise that section 9.7's program shares between attritional, large and liability losses: a lognormal factor with mean 1, one per simulated year."
+alternatives = ["0, no shared driver, which gives the figures from before it was added", "0.08, for a period of unstable inflation such as 2022"]
+disproof = "Year-on-year claims inflation, beyond what was expected, that varies by much more or much less than 4% across the insurer's classes."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

@@ -1,7 +1,7 @@
 # Run the whole model once and store every simulated year.
 #
 #   julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPEC]
-#                                          [--no-cover] [--out DIR]
+#                                          [--no-cover] [--without LIST] [--out DIR]
 #
 # Writes DIR/years.csv (every simulated year, by class, gross and net) and
 # DIR/run.toml (what is needed to repeat the run), and prints one `key value`
@@ -13,12 +13,13 @@ using SHA: sha256
 using TOML
 
 const USAGE = """
-usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPEC] [--no-cover] [--out DIR]
+usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPEC] [--no-cover] [--without LIST] [--out DIR]
   --years N    simulated years (default 100000)
   --seed S     seed (default 2026)
   --link SPEC  independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone
                (default: link.* in data/assumptions.toml)
   --no-cover   leave out the property catastrophe layer
+  --without LIST  risks to leave out, separated by commas: inflation
   --out DIR    output directory (default out)"""
 
 function usage_error(msg)
@@ -29,7 +30,8 @@ end
 
 function parse_args(args)
   o = Dict{String, Any}("years" => 100_000, "seed" => 2026, "link" => nothing,
-                        "cover" => true, "out" => "out")
+                        "cover" => true, "out" => "out",
+                        "without" => String[])
   i = 1
   while i <= length(args)
     a = args[i]
@@ -38,7 +40,7 @@ function parse_args(args)
       i += 1
       continue
     end
-    a in ("--years", "--seed", "--link", "--out") || usage_error("unknown option $a")
+    a in ("--years", "--seed", "--link", "--without", "--out") || usage_error("unknown option $a")
     i < length(args) || usage_error("$a needs a value")
     v = args[i + 1]
     if a in ("--years", "--seed")
@@ -46,6 +48,8 @@ function parse_args(args)
       n === nothing && usage_error("$a needs a whole number, got $v")
       a == "--years" && n < 1 && usage_error("--years must be at least 1")
       o[a[3:end]] = n
+    elseif a == "--without"
+      append!(o["without"], String.(split(v, ',')))
     else
       o[a[3:end]] = v
     end
@@ -63,7 +67,14 @@ function main(args)
   catch e
     e isa ArgumentError ? usage_error(e.msg) : rethrow()
   end
-  y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"])
+  try
+    CapitalModel.check_without(o["without"])
+  catch e
+    e isa ArgumentError ? usage_error(e.msg) : rethrow()
+  end
+  w = unique(o["without"])
+  y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
+                without = w)
   mkpath(o["out"])
   write_years(joinpath(o["out"], "years.csv"), y)
   env(k) = (v = get(ENV, k, ""); isempty(v) ? "unknown" : v)
@@ -72,6 +83,7 @@ function main(args)
     "seed" => o["seed"],
     "link" => CapitalModel.link_spec(link),
     "cover" => o["cover"],
+    "without" => w,
     "julia_version" => string(VERSION),
     "code_version" => env("CODE_VERSION"),
     "image" => env("IMAGE"),
@@ -82,7 +94,8 @@ function main(args)
     println(k, " ", CapitalModel.fixed(v, 3))
   end
   # Simulation error: a 95% range from 10 runs, at seeds seed to seed + 9.
-  r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"])
+  r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
+                       without = w)
   for (k, v) in ("var995_low" => r.var995[1], "var995_high" => r.var995[2],
                  "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2])
     println(k, " ", CapitalModel.fixed(v, 3))

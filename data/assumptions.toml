@@ -244,6 +244,56 @@ disproof = "Liability origin years older than ten years still paying more, or le
 invented = true
 
 [[assumption]]
+id = "link.reserve_property.rho"
+value = 0.5
+unit = "correlation parameter"
+owner = "Chief actuary (invented role)"
+reason = "Section 3.2: a bad year for property goes with bad news on its own old claims. A Gaussian rank link between property's reserve result and its gross loss before inflation, catastrophe included."
+alternatives = ["0, reserves independent of new business", "0.25, as weak as the link between the classes"]
+disproof = "Years of high property losses whose reserves, on the insurer's own history, moved no more often than in other years."
+invented = true
+
+[[assumption]]
+id = "link.reserve_liability.rho"
+value = 0.5
+unit = "correlation parameter"
+owner = "Chief actuary (invented role)"
+reason = "Section 3.2: a bad year for liability goes with bad news on its own old claims. A Gaussian rank link between liability's reserve result and its gross loss before inflation."
+alternatives = ["0, reserves independent of new business", "0.75, for a class where one cause drives old and new claims alike"]
+disproof = "Years of high liability losses whose reserves, on the insurer's own history, moved no more often than in other years."
+invented = true
+
+[[assumption]]
+id = "economy.expected_inflation"
+value = 0.03
+unit = "rate per year"
+owner = "Chief actuary (invented role)"
+reason = "Claims inflation expected each year on the payments of old claims, which are held at today's prices."
+alternatives = ["0.02, a central bank's target for prices", "0.05, for claims that inflate faster than prices"]
+disproof = "Claims inflation, over several years, settling well away from 3% a year."
+invented = true
+
+[[assumption]]
+id = "economy.yield"
+value = 0.03
+unit = "rate per year"
+owner = "Chief financial officer (invented role)"
+reason = "Yield at which the reserves are discounted. Set equal to expected inflation, so the opening value of the reserves is the sum of their payments at today's prices."
+alternatives = ["A risk-free curve by term, such as a regulator publishes", "0, no discounting"]
+disproof = "Market yields for the reserves' terms well away from 3%."
+invented = true
+
+[[assumption]]
+id = "economy.inflation.carry_over"
+value = 0.5
+unit = "ratio (each later year's surprise over the year before's)"
+owner = "Chief actuary (invented role)"
+reason = "Half of a year's inflation surprise carries on into each later year: year t's payments are multiplied by (1 + s)(1 + s/2)(1 + s/4)... to t terms."
+alternatives = ["0, the surprise hits only the price level of one year", "1, the surprise repeats every year"]
+disproof = "Past inflation surprises that faded much faster or much slower than by half a year."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

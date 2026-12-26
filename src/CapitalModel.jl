@@ -6,7 +6,7 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
   link_scores, link_years,
   Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
-  run_model, write_years, inflation_factors,
+  run_model, write_years, inflation_factors, value_payments,
   seed_range, simulation_range,
   Triangle, read_triangle, chain_ladder, mack_errors, merz_wuthrich_errors,
   one_year_result, load_reserves, simulate_reserve, simulate_ultimate
@@ -349,9 +349,12 @@ applied.
 The numbers come from a generator built from `seed` alone, so the result does
 not depend on the number of threads.
 """
-function link_scores(link::Link, n::Integer; seed::Integer)::Matrix{Float64}
+link_scores(link::Link, n::Integer; seed::Integer)::Matrix{Float64} =
+  link_scores(link, n, seeded_rng(seed))
+
+# The scores of `link_scores`, drawn from the generator `rng`.
+function link_scores(link::Link, n::Integer, rng)::Matrix{Float64}
   n >= 0 || throw(ArgumentError("n must be at least 0, got $n"))
-  rng = seeded_rng(seed)
   s = Matrix{Float64}(undef, n, 2)
   for i in 1:n
     z1 = randn(rng)
@@ -377,6 +380,25 @@ function link_scores(link::Link, n::Integer; seed::Integer)::Matrix{Float64}
 end
 
 
+# The order that pairs `x2` with `x1` as the two columns of the scores `s`
+# say: `idx[i]` is the row of `x2` placed beside row `i` of `x1`, so that the
+# rank of `x2[idx]` against `x1` follows the ranks of `s[:, 2]` against
+# `s[:, 1]`. Equal values are taken in row order.
+function link_order(x1::AbstractVector, x2::AbstractVector, s::AbstractMatrix)::Vector{Int}
+  n = length(x1)
+  (length(x2) == n && size(s, 1) == n) ||
+    throw(ArgumentError("link_order needs equal lengths, got $(length(x1)), $(length(x2)) and $(size(s, 1))"))
+  r1 = invperm(sortperm(s[:, 1]))     # rank of each score row in column 1
+  r2 = invperm(sortperm(s[:, 2]))     # and in column 2
+  p1 = sortperm(x1)                   # p1[k]: row of the k-th smallest of x1
+  p2 = sortperm(x2)                   # p2[k]: the same for x2
+  idx = Vector{Int}(undef, n)
+  for k in 1:n
+    idx[p1[r1[k]]] = p2[r2[k]]
+  end
+  idx
+end
+
 """
     link_years(y::Years, link; seed) -> Years
 
@@ -392,15 +414,7 @@ function link_years(y::Years, link::Link; seed::Integer)::Years
   length(y.classes) == 2 ||
     throw(ArgumentError("link_years needs exactly two classes, got $(length(y.classes))"))
   n = size(y.gross, 1)
-  s = link_scores(link, n; seed = seed)
-  r1 = invperm(sortperm(s[:, 1]))     # rank of each score row in column 1
-  r2 = invperm(sortperm(s[:, 2]))     # and in column 2
-  p1 = sortperm(y.gross[:, 1])        # p1[k]: row of the k-th smallest first-class gross
-  p2 = sortperm(y.gross[:, 2])        # p2[k]: the same for the second class
-  idx = Vector{Int}(undef, n)         # idx[i]: second-class row placed in row i
-  for k in 1:n
-    idx[p1[r1[k]]] = p2[r2[k]]
-  end
+  idx = link_order(y.gross[:, 1], y.gross[:, 2], link_scores(link, n; seed = seed))
   gross = copy(y.gross)
   net = copy(y.net)
   gross[:, 2] = y.gross[idx, 2]
@@ -430,6 +444,8 @@ const ASSUMPTION_IDS = [
   "link.type", "link.rho", "link.degrees_of_freedom",
   "economy.inflation.cv",
   "reserve.liability.tail_factor",
+  "link.reserve_property.rho", "link.reserve_liability.rho",
+  "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -492,9 +508,12 @@ function load_assumptions(path::AbstractString)::Assumptions
     if id == "link.type"
       v in LINK_TYPES ||
         throw(ArgumentError("$path: link.type must be one of $(join(LINK_TYPES, ", ")), got $v"))
-    elseif id == "link.rho"
+    elseif id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
       (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
-        throw(ArgumentError("$path: link.rho must be a number between -1 and 1, got $v"))
+        throw(ArgumentError("$path: $id must be a number between -1 and 1, got $v"))
+    elseif id == "economy.inflation.carry_over"
+      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
+        throw(ArgumentError("$path: economy.inflation.carry_over must be a number between 0 and 1, got $v"))
     elseif id == "reserve.liability.tail_factor"
       (v isa Real && !(v isa Bool) && isfinite(v) && v >= 1) ||
         throw(ArgumentError("$path: reserve.liability.tail_factor must be a finite number of at least 1, got $v"))
@@ -658,7 +677,7 @@ end
 include("Reserving.jl")
 
 # The risks that `without` can switch off.
-const RISKS = ["inflation"]
+const RISKS = ["inflation", "reserve"]
 
 # Throw an ArgumentError unless every name in `without` is one of RISKS.
 function check_without(without)
@@ -667,6 +686,75 @@ function check_without(without)
       throw(ArgumentError("unknown risk $(repr(w)) in without: use $(join(RISKS, ", "))"))
   end
   nothing
+end
+
+# ---------------------------------------------------------------------------
+# Reserves in the model: link, inflate, value (docs/capital-models.md section 6.4)
+# ---------------------------------------------------------------------------
+
+# The value of `payments` (year t's falling mid-year t) with yearly multiplier
+# `g` = (1 + expected inflation) / (1 + yield), a surprise `s` and a carry-over
+# `c`: year t's payment is multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)).
+function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64)
+  m = 1.0
+  v = 0.0
+  for (t, x) in enumerate(payments)
+    m *= 1 + s * c^(t - 1)
+    v += x * m * g^(t - 0.5)
+  end
+  v
+end
+
+"""
+    value_payments(a, payments; surprise = 0.0) -> Float64
+
+The start-of-year value of `payments`, a list of payments at today's prices,
+one per future year, the first falling in the coming year. Each payment falls
+mid-year: year t's grows with `economy.expected_inflation` for t - 0.5 years
+and is discounted at `economy.yield` for as long, so with the yield equal to
+expected inflation the value is the sum of the payments. `surprise` is the
+year's inflation surprise, a fraction (0.04 is 4%): it multiplies every
+payment by 1 + surprise, and carries on into each later year at
+`economy.inflation.carry_over` times the year before, so year t's payment is
+multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)). Throws an `ArgumentError`
+for a surprise of -1 or less.
+"""
+function value_payments(a::Assumptions, payments::AbstractVector{<:Real}; surprise::Real = 0.0)
+  surprise > -1 || throw(ArgumentError("surprise must be above -1, got $surprise"))
+  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  discounted_value(payments, Float64(surprise), g, num(a, "economy.inflation.carry_over"))
+end
+
+# The generator of the link between one class's new business and its reserves.
+reserve_link_rng(seed, class) =
+  keyed_rng("CapitalModel.reserve_link seed=$(seed) class=$(class)")
+
+# One reserve column per class: the one-year loss on that class's reserves.
+# `gross` holds the classes' gross losses before inflation, property then
+# liability; `f` is the year's inflation factor, or `nothing` without
+# inflation. Link, then inflate, then value: each class's simulated rows of
+# payments are paired with its gross loss by a Gaussian link of
+# `link.reserve_<class>.rho` on the loss before inflation, then each row is
+# valued with its year's surprise, less the opening reserve.
+function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
+                         seed::Integer, ntasks::Integer)
+  r = load_reserves(a)
+  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  c = num(a, "economy.inflation.carry_over")
+  out = zeros(years, 2)
+  for (j, (name, t)) in enumerate((("property", r.property), ("liability", r.liability)))
+    rows = simulate_reserve(t; years = years, seed = seed, name = name, ntasks = ntasks)
+    opening = discounted_value(expected_payments(t), 0.0, g, c)
+    before = [discounted_value(view(rows, i, :), 0.0, g, c) for i in 1:years]
+    s = link_scores(GaussianLink(num(a, "link.reserve_$(name).rho")), years,
+                    reserve_link_rng(seed, name))
+    idx = link_order(gross[:, j], before, s)
+    for i in 1:years
+      out[i, j] = (f === nothing ? before[idx[i]] :
+                   discounted_value(view(rows, idx[i], :), f[i] - 1, g, c)) - opening
+    end
+  end
+  out
 end
 
 # ---------------------------------------------------------------------------
@@ -766,6 +854,15 @@ After the link, unless `"inflation"` is in `without`, each row's property
 attritional and large losses and liability loss are multiplied by that year's
 `inflation_factors`; catastrophe losses and recoveries are not inflated. An
 unknown name in `without` throws an `ArgumentError`.
+
+Unless `"reserve"` is in `without`, two more columns follow the classes, named
+`reserve_property` and `reserve_liability`. Each holds the one-year loss on
+that class's reserves: the start-of-year value (`value_payments`) of the
+`simulate_reserve` row, less the value of the expected payments. Each row is
+linked to its class's gross loss before inflation by a Gaussian link of
+`link.reserve_<class>.rho`, then valued with that year's inflation surprise
+(`factor - 1`). Old claims have no cover, so gross equals net. `without` takes
+`"inflation"` and `"reserve"`, and a risk that is switched off has no column.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
@@ -780,19 +877,26 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
     net[:, 1] .-= recovery.(l, s.catastrophe[:, 1])
   end
   y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
-  if !("inflation" in without)
+  f = "inflation" in without ? nothing : inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
+  # Reserves are linked to the classes' gross losses before inflation.
+  res = "reserve" in without ? nothing :
+        reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks)
+  # link_years returns property then liability; the reserve columns are
+  # appended only afterwards, so the positional access below is safe.
+  if f !== nothing
     # Link first, then inflate: row i of both classes takes year i's factor.
     # Catastrophe losses are not inflated, so the recoveries do not change.
-    f = inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
     extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* (f .- 1)
     y.gross[:, 1] .+= extra
     y.net[:, 1] .+= extra
     y.gross[:, 2] .*= f
     y.net[:, 2] .*= f
   end
-  y
+  res === nothing && return y
+  # No cover on old claims: gross equals net.
+  Years(vcat(y.classes, ["reserve_property", "reserve_liability"]),
+        hcat(y.gross, res), hcat(y.net, res))
 end
-
 """
     write_years(path, y::Years)
 

@@ -457,3 +457,65 @@ end
   @test r.var995 == seed_range(v[1], v)
   @test r != simulation_range(a; years = 1000, seed = 4, batches = 3)
 end
+
+tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in eachindex(r)]
+fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
+
+@testset "chain ladder on published triangles" begin
+  near(x, z, d) = length(x) == length(z) && all(abs.(collect(x) .- collect(z)) .<= d)
+  # Merz and Wuthrich (2008), Tables 2 to 4
+  t = fixture("merz_wuthrich_2008")
+  @test size(t.paid) == (9, 9) && t.tail == 1.0
+  @test t.paid[1, :] == [2202584, 3210449, 3468122, 3545070, 3621627, 3644636, 3669012, 3674511, 3678633]
+  @test t.paid[9, 1] == 2144738 && isnan(t.paid[9, 2])
+  r = chain_ladder(t).reserves
+  e = merz_wuthrich_errors(t)
+  u = mack_errors(t)
+  @test r[1] == 0
+  @test near(r[2:end], [4378, 9348, 28392, 51444, 111811, 187084, 411864, 1433505], 2.5)
+  @test near(e.by_year[2:end], [567, 1488, 3923, 9723, 28443, 20954, 28119, 53320], 2.5)
+  @test near(u.by_year[2:end], [567, 1566, 4157, 10536, 30319, 35967, 45090, 69552], 2.5)
+  @test near([sum(r), e.total, u.total], [2237826, 81080, 108401], 1)
+  # The paper's actual next diagonal
+  g = one_year_result(t, [3678633, 3906738, 3902130, 3564470, 3624784, 3679909, 3511860, 3376375, 3218196])
+  @test near(-g.loss, [0, 65, 1698, 4347, -15050, 18360, -2767, 10731, -57458], 1.5)
+  @test abs(sum(g.loss) - 40075) <= 1
+  # Taylor and Ashe (1983), as printed by England, Verrall and Wuthrich (2019)
+  t = fixture("taylor_ashe_1983")
+  r = chain_ladder(t).reserves
+  e = merz_wuthrich_errors(t)
+  u = mack_errors(t)
+  @test near(r[2:end], [94634, 469511, 709638, 984889, 1419459, 2177641, 3920301, 4278972, 4625811], 1)
+  @test near(e.by_year[2:end], [75535, 105309, 79846, 235115, 318427, 361089, 629681, 588662, 1029925], 1)
+  @test near(u.by_year[2:end], [75535, 121699, 133549, 261406, 411010, 558317, 875328, 971258, 1363155], 1)
+  @test near([sum(r), e.total, u.total], [18680856, 1778968, 2447095], 1)
+  # Section 6.4's three-year triangle
+  s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
+  @test chain_ladder(s).factors ≈ [1.5, 1.2]
+  @test near(chain_ladder(s).reserves, [0, 18, 44.8], 1e-9)
+  @test near(one_year_result(s, [90, 108, 96]).loss, [0, 0, 14.4], 1e-9)
+  @test near(one_year_result(s, [90, 108, 84]).loss, [0, 0, 0], 1e-9)
+  @test_throws ArgumentError mack_errors(s)
+  @test_throws ArgumentError merz_wuthrich_errors(s)
+  @test_throws ArgumentError one_year_result(s, [90, 108])
+  # A tail: the oldest year's reserve, and its error, which is all process
+  w = Triangle(t.paid; tail = 1.01)
+  @test chain_ladder(w).reserves[1] ≈ 0.01 * t.paid[1, 10]
+  @test chain_ladder(w).reserves[2:end] ≈ 1.01 .* r[2:end] .+ 0.01 .* [t.paid[i, 11 - i] for i in 2:10]
+  @test merz_wuthrich_errors(w).by_year[1] ≈ mack_errors(w).by_year[1] > 0
+  @test mack_errors(w).total > u.total && merz_wuthrich_errors(w).total > e.total
+  # Badly formed triangles are refused
+  @test_throws ArgumentError Triangle(ones(3, 2))
+  @test_throws ArgumentError Triangle(ones(3, 3))
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [56]]); tail = 0.99)
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, NaN], [56]]))
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [-56]]))
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, "# a source\norigin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90,\n# a note\n3,56,,\n")
+    @test isequal(read_triangle(p).paid, s.paid)
+    @test read_triangle(p; tail = 1.05).tail == 1.05
+    write(p, "origin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90\n3,56,,\n")
+    @test_throws ArgumentError read_triangle(p)
+  end
+end

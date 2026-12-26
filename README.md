@@ -162,6 +162,41 @@ and 99.5% TVaR and the 99.5% VaR. The `property` and `liability` columns hold ea
 capital: co-TVaR for the TVaR rows and spread VaR for the `var995` rows. The
 standalone columns show each class's own figure, which does not change with the link.
 
+## Reserve risk
+
+The insurer also owes 100 on old claims (section 2.1), and that is an
+estimate that can move. `src/Reserving.jl` holds the reserving methods of
+section 6.4 and Appendix A.
+
+**The chain ladder and its errors.** A `Triangle` holds cumulative payments by
+origin year (rows, oldest first) and development year (columns), with `NaN`
+where not yet known, and a tail factor of at least 1 (default 1): the growth
+from the last column to ultimate, paid in one lump the year after the last
+column. `read_triangle` reads one from a CSV file, skipping lines that start
+with `#`. `chain_ladder` gives the development factors and each origin year's
+reserve (Appendix A.1). `mack_errors` gives Mack's standard error to ultimate
+(Appendix A.2) and `merz_wuthrich_errors` the Merz-Wüthrich standard error of
+the one-year result (Appendix A.3), by origin year and in total; both need at
+least four origin years. The last variance follows Mack's own rule. The tail
+payment varies with the last column's variance and has no estimation error:
+with q the last variance over the tail squared and C the amount at the last
+column, q/C is added to every origin year's process part in Mack's formula,
+and in Merz-Wüthrich only to the oldest year, the one whose next step is the
+tail. `one_year_result(t, next)` adds a given next diagonal (one cumulative
+amount per origin year) to the triangle, refits the factors with the tail
+kept, projects again, and gives each origin year's loss: the rise in its
+estimated ultimate.
+
+**Checked on published triangles.** `test/fixtures` holds two published
+triangles: Merz and Wüthrich (2008), Tables 2 to 4, and Taylor and Ashe (1983)
+as printed by England, Verrall and Wüthrich (2019), Tables 1 and 2. The tests
+reproduce the published reserve, one-year and ultimate standard errors:
+2,237,826, 81,080 and 108,401 for the first, within 1 (each origin year within
+2.5, as the paper's inputs are rounded), and 18,680,856, 1,778,968 and
+2,447,095 for the second, each origin year within 1. On the 2008 paper's
+actual next diagonal the total loss is 40,075. None of this changes a figure
+that the model prints.
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,

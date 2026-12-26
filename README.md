@@ -11,7 +11,7 @@ and the tests in `test/`.
 ## Status
 
 A first, small model of premium risk on next year's business and reserve risk
-on old claims, for an invented insurer with two classes of business, property
+on old claims, market risk on the assets, the chance that the reinsurer fails and operational risk, for an invented insurer with two classes of business, property
 and liability. Its purpose is to show how required
 capital, and its split between the classes, change when only the link between
 the classes changes. The background research is in
@@ -67,6 +67,7 @@ whole run, so the stored years of runs of different lengths differ.
 part of the year's catastrophe loss above 30, up to 40, and costs 5.4 (sections
 4.2 and 6.3). Net premium is gross premium less that cost: 50 for property and
 40 for liability. Liability buys no cover, so its net loss is its gross loss.
+The reinsurer may fail: see "Reinsurer default" below.
 
 **The link between classes.** The classes' years are simulated separately and
 then paired by re-ordering the liability years, never by simulating new ones
@@ -93,13 +94,14 @@ threads, and a shorter run's factors are the start of a longer run's.
 The same surprise also reaches the reserves (see "Reserves in the model"
 below). `without = ["inflation"]` (`--without inflation`) switches it off,
 and the reserves are then not inflated either;
-`--without inflation,reserve` gives exactly the figures from before inflation
+`--without inflation,reserve,market,default,operational` gives exactly the figures from before inflation
 was added.
 
 **Columns.** A run's results (`Years`, and `DIR/years.csv`) have one column per
-risk and class, each with a gross and a net loss. The columns are
-`property`, `liability`, `reserve_property` and `reserve_liability`, and later
-risks add their own. Every figure works
+risk and class, each with a gross and a net loss. The columns are,
+in this order, `property`, `liability`, `reserve_property`,
+`reserve_liability`, `market_assets`, `market_reserves`, `default` and `operational`, each
+present only if its risk is on. Every figure works
 on whatever columns are present, in any order. Required capital is on the
 total of all columns. The TVaR and VaR splits give each column a share,
 printed as `allocated_tvar995_<column>` and `allocated_var995_<column>`. The
@@ -150,6 +152,7 @@ just run scripts/run_model.jl --years 100000 --seed 2026
 just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
 just run scripts/run_model.jl --without inflation
 just run scripts/run_model.jl --without inflation,reserve
+just run scripts/run_model.jl --without market,default,operational
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
 just run scripts/reserve_risk.jl --years 100000 --seed 2026
@@ -158,8 +161,8 @@ just run scripts/reserve_risk.jl --years 100000 --seed 2026
 `scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
 2026), `--link SPEC` (`independent`, `gaussian:RHO`, `t:RHO:DF`, `comonotone`
 or `countermonotone`; default from the assumptions), `--no-cover`,
-`--without LIST` (risks to leave out, names separated by commas: `inflation` and
-`reserve`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by column, gross
+`--without LIST` (risks to leave out, names separated by commas: `inflation`, `reserve`,
+`market`, `default` and `operational`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by column, gross
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, without, Julia version, code version, image and the SHA-256 of the assumptions
 file and of `data/triangle_property.csv`, `data/triangle_liability.csv` and
@@ -172,10 +175,10 @@ spread VaR allocated capital line per column (`allocated_tvar995_<column>`,
 takes about eleven times as long as a single run.
 
 `scripts/compare_links.jl` prints a CSV table of required capital and its
-split under each link. It runs the model with the shared inflation and the reserves off, so that
+split under each link. It runs the model with the shared inflation, the reserves, market risk, reinsurer default and operational risk off, so that
 only the link changes between its rows, and its figures will therefore not
-match those of `scripts/run_model.jl`, which has both on unless given
-`--without inflation,reserve`. With `--table` it uses the twenty years of section 1.2
+match those of `scripts/run_model.jl`, which has them all on unless given
+`--without inflation,reserve,market,default,operational`. With `--table` it uses the twenty years of section 1.2
 at 90% (as given, countermonotone, the average of 20,000 independent pairings,
 and comonotone). Otherwise it runs the model once per link (countermonotone,
 independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%
@@ -316,28 +319,141 @@ there is no cover on old claims, so gross equals net.
 - *Discounting.* Reserves are discounted at a yield of 3% (`economy.yield`),
   payments falling mid-year. The yield equals expected inflation, so the
   opening value stays the sum of the payments at today's prices.
-  `value_payments(a, payments; surprise = 0.0)` is this valuation, exported.
+  `value_payments(a, payments; surprise = 0.0, yield_change = 0.0)` is this
+  valuation, exported; `yield_change` moves the yield (see "Market risk").
 - *Order of work:* link, then inflate, then value.
 - Results are in start-of-year money: neither the expected return on assets
   nor the unwinding of the discount is counted.
 - The capital figures take new business to its final cost, but old reserves
   over one year only, the one-year view of section 6.4.
-- `--without reserve` (`without = ["reserve"]`) removes both columns and
-  leaves the other columns unchanged.
+- `--without reserve` (`without = ["reserve"]`) removes both columns,
+  and `market_reserves` with them, and leaves the other columns unchanged.
 
-With the defaults (100,000 years, seed 2026) the reserves raise VaR from 174.1
+With the defaults (100,000 years, seed 2026) and market risk, reinsurer default and operational risk off
+(`--without market,default,operational`), the reserves raise VaR from 174.1
 to 190.6 and TVaR from 205.0 to 222.2, so required capital goes from 84.1 to
 100.6 on VaR and from 115.0 to 132.2 on TVaR. The own funds of 60
 (`own_funds`) are now well below required capital on both measures. The TVaR
 split is 55.3 property, 57.1 liability, 4.0 `reserve_property` and 15.8
 `reserve_liability`.
 
+## Market risk
+
+The insurer's 160 of assets (`market.assets`) are all bonds that lose 3% of
+their value per point rise in yields (`market.duration`). There are no shares
+or other assets. Assets less the opening reserves of 30.000 and 69.995 are the
+own funds of 60.
+
+The yield moves once per simulated year (`yield_changes`): half a point per 1%
+of inflation surprise (`market.yield_per_inflation`), plus an unrelated normal
+movement with a standard deviation of 0.5 points (`market.yield_sd`, invented).
+Without inflation, only the unrelated part moves it. Each year's movement has
+its own generator, so the other columns and the number of threads do not change
+it.
+
+- `market_assets` is the bonds' loss (`bond_loss`): 160 × 3% per point.
+- `market_reserves` is the change in the value of both classes' reserves (the
+  same linked rows as the reserve columns, at the year's surprise) when the
+  yield moves. Higher yields discount the payments more, so it is negative when
+  yields rise.
+- Both are losses: a fall in the bonds is positive, and a fall in the value of
+  the reserves is negative. Gross equals net. The two effects are kept in
+  separate columns so that a reader sees which one is doing the work (section
+  6.5).
+- *Timing.* The new yield applies from the end of the year. Next year's
+  payments are unaffected, and year t's are discounted at it for t − 1.5 years.
+  `value_payments(a, payments; surprise, yield_change)` takes the change in
+  points (2.0 is two points).
+- *Section 6.5's example.* 4% surprise inflation moves yields up 2 points, and
+  the bonds lose 9.6. Section 6.5 leaves out the offset on the reserves, which
+  this model adds: on the expected payments the reserves gain 0.17 (property)
+  and 2.04 (liability). With yields up 1 point and no inflation, the reserves
+  gain 1.05 in all. These three figures come from the model, not from section
+  6.5.
+- The expected return is not counted: the columns are movements away from
+  expectation.
+- `--without market` removes both columns and leaves the other columns
+  unchanged. `--without reserve` also removes `market_reserves`.
+
+With the defaults (100,000 years, seed 2026), `market_assets` has a standard
+deviation of 9.86 and a 99.5% VaR of 26.5; `market_reserves` has a standard
+deviation of 2.23; the two are strongly negatively correlated.
+
+## Reinsurer default
+
+There is one reinsurer. It fails in 1% of years (`credit.default_probability`),
+or in 5% of years (`credit.default_probability_stressed`) in which the year's
+catastrophe loss is 70 or more, the point at which the cover is exhausted
+(retention 30 plus limit 40; section 6.6). In a year in which it fails, half of
+that year's recovery is lost (`credit.loss_given_default`): recoveries of 40
+and 28 cost 20 and 14. Without a failure the loss is 0.
+
+- Only this year's recovery is exposed. Recoveries on past storms are taken as
+  collected.
+- The `default` column's gross loss is 0 and its net loss is the part of the
+  recovery never collected (`default_losses`).
+- The failure has its own random stream, one generator per (seed, simulated
+  year). It does not depend on the link or on inflation, and the results are
+  the same on any number of threads.
+- With `--no-cover` there is no recovery, so the column is zero.
+  `--without default` removes it and leaves the other columns unchanged.
+
+A loss this rare hardly shows at 1 in 200 on its own. With the defaults
+(100,000 years, seed 2026) the reinsurer failed with a recovery at stake in
+only 0.16% of years, fewer than 1 in 200, so the column's own 99.5% VaR is 0.
+Its mean is 0.02 and its largest loss 20. It still takes a share of capital,
+because its losses fall in catastrophe years, which are the years that set the
+capital: see "With every risk on" for that share.
+
+## Operational risk
+
+The loss from failed processes, people and systems (section 6.7).
+
+- The number of failures in a year is Poisson with mean 0.1
+  (`operational.frequency`), doubled in a year with any catastrophe loss
+  (`operational.catastrophe_multiplier`), because controls fail more often
+  under strain.
+- Each failure's cost is lognormal, set by two points: half cost less than 3
+  (`operational.typical_cost`), and one in twenty costs more than 15
+  (`operational.severe_cost`).
+- Gross equals net. The column has its own random stream, one generator per
+  (seed, simulated year), so the results are the same on any number of
+  threads and do not depend on the link or on inflation.
+- `--without operational` removes the column and leaves the others unchanged.
+
+With the multiplier at 1, the column's 99.5% VaR is about 15.5: the severe cost
+of 15, and a little more for years with two failures. Failures average 0.1 a
+year without a catastrophe and 0.2 in a year with one. At the defaults
+(multiplier 2; 100,000 years, seed 2026) the column has a mean of 0.58, a
+standard deviation of 2.80 and a 99.5% VaR of 16.9.
+
+## With every risk on
+
+`julia --project=. -t auto scripts/run_model.jl` at the defaults gives a VaR of
+197.2 and a TVaR of 228.1, so required capital is 107.2 on VaR and 138.1 on
+TVaR. The risks on are premium, reserve, market, reinsurer default and
+operational risk. The TVaR split is 53.9 property, 55.0 liability, 4.4
+`reserve_property`, 16.6 `reserve_liability`, 6.5 `market_assets`, −1.8
+`market_reserves`, 0.9 `default` and 2.6 `operational`. The VaR split is 34.3,
+40.8, 4.4, 18.0, 9.0, −2.5, 1.1 and 2.1. The 95% range is 195.6 to 198.8 for
+the VaR and 224.8 to 231.3 for the TVaR. The own funds of 60 are well below
+required capital on both measures.
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
   and none has been fitted or tested against experience.
-- **Premium and reserve risk only.** There is no market risk, credit risk
-  (including reinsurer default) or operational risk.
+- **Other debtors are not modelled.** Only the one reinsurer can fail. Brokers,
+  agents and policyholders who owe money are not modelled, nor are disputes
+  with the reinsurer or several reinsurers failing at once. Recoveries on past
+  storms are taken as collected.
+- **No liquidity risk or cross-cutting scenarios.** The timing of cash (paying
+  gross claims before the reinsurer pays) and risks that cut across the model,
+  such as climate, cyber or legal change (section 6.7), are not modelled apart
+  from what the columns already hold.
+- **Bonds only, and one yield.** There are no shares, property or currency
+  holdings. One yield moves all terms alike, with no mean reversion and no term
+  structure, and the yield's own movement is invented.
 - **The chain ladder may be the wrong model.** The reserve figures describe
   variation around the chain ladder and assume that it is right (Appendix
   A.5).

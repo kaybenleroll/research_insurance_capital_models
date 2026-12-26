@@ -294,6 +294,116 @@ disproof = "Past inflation surprises that faded much faster or much slower than 
 invented = true
 
 [[assumption]]
+id = "market.assets"
+value = 160
+unit = "GBP million"
+owner = "Chief investment officer (invented role)"
+reason = "Section 2.1: the insurer holds assets of 160, all in bonds; there are no shares or other assets. Less the opening reserves of 30.000 and 69.995, they give own funds of 60."
+alternatives = ["Part of the assets in shares, which would add equity risk", "Assets equal to the reserves alone, with own funds held as cash"]
+disproof = "A balance sheet for the insurer showing assets other than 160, or assets that are not bonds."
+invented = true
+
+[[assumption]]
+id = "market.duration"
+value = 3
+unit = "per cent of value lost per point rise in yields"
+owner = "Chief investment officer (invented role)"
+reason = "Section 6.5: the bonds lose 3% of their value for each point on yields."
+alternatives = ["The reserves' own duration of about 2, to match assets to liabilities", "5, for longer bonds"]
+disproof = "The insurer's bond holdings having a modified duration well away from 3."
+invented = true
+
+[[assumption]]
+id = "market.yield_per_inflation"
+value = 0.5
+unit = "points of yield per 1% of inflation surprise"
+owner = "Chief investment officer (invented role)"
+reason = "Section 6.5: yields rise with surprise inflation, by half a point for each 1% of surprise. The new yield applies from the end of the year."
+alternatives = ["1, yields that move one for one with surprise inflation", "0, yields unrelated to inflation"]
+disproof = "Past years in which bond yields moved with claims inflation surprises by much more or much less than half a point per 1%."
+invented = true
+
+[[assumption]]
+id = "market.yield_sd"
+value = 0.5
+unit = "points of yield (standard deviation)"
+owner = "Chief investment officer (invented role)"
+reason = "Yields also move for reasons unrelated to inflation: a normal movement with a standard deviation of half a point a year. Invented."
+alternatives = ["1, for a period of unstable rates such as 2022", "0, yields moved by inflation alone"]
+disproof = "Year-on-year changes in the yields of the insurer's bonds, beyond those that followed inflation, varying by much more or much less than half a point."
+invented = true
+
+[[assumption]]
+id = "credit.default_probability"
+value = 0.01
+unit = "probability per year"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: the one reinsurer fails in 1% of years, unless the year's catastrophe exhausts the cover."
+alternatives = ["0.002, the default rate of a strongly rated reinsurer", "0.02, for a weaker one"]
+disproof = "A rating agency's one-year default rate for the reinsurer's rating well away from 1%."
+invented = true
+
+[[assumption]]
+id = "credit.default_probability_stressed"
+value = 0.05
+unit = "probability per year"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: a windstorm that exhausts the cover (a catastrophe loss of 70 or more, retention plus limit) has hit the reinsurer's other clients too, so it fails in 5% of such years."
+alternatives = ["0.01, the same as in other years, as if the reinsurer's health had nothing to do with the storm", "0.10, for a reinsurer concentrated in the same region"]
+disproof = "Reinsurer failures after market-wide catastrophes much rarer or commoner than one in twenty."
+invented = true
+
+[[assumption]]
+id = "credit.loss_given_default"
+value = 0.5
+unit = "ratio (part of the recovery never collected)"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: in a year in which the reinsurer fails, half of that year's recovery is lost. Lloyd's expects at least 50%."
+alternatives = ["0.65, a heavier loss", "1, nothing collected"]
+disproof = "Recoveries from failed reinsurers settling well away from half of what they owed."
+invented = true
+
+[[assumption]]
+id = "operational.frequency"
+value = 0.1
+unit = "failures per year"
+owner = "Chief risk officer (invented role)"
+reason = "Section 6.7: experts expect a serious failure of processes, people or systems once in ten years. The number in a year is Poisson."
+alternatives = ["0.2, counting smaller failures as well", "0.05, for a firm with strong controls"]
+disproof = "The insurer's own loss events, or those of similar firms, showing serious failures much more or much less often than once in ten years."
+invented = true
+
+[[assumption]]
+id = "operational.typical_cost"
+value = 3
+unit = "GBP million per failure"
+owner = "Chief risk officer (invented role)"
+reason = "Half of all failures cost less than 3: the median of the lognormal cost, set by a typical and a severe cost (section 6.7). Invented."
+alternatives = ["1, if most failures are small", "5, if a typical failure is a large one"]
+disproof = "The insurer's scenario workshops, or loss events, putting the median cost of a serious failure well away from 3."
+invented = true
+
+[[assumption]]
+id = "operational.severe_cost"
+value = 15
+unit = "GBP million per failure"
+owner = "Chief risk officer (invented role)"
+reason = "Section 6.7: one failure in twenty costs 15 or more, the 95th percentile of the lognormal cost. With one failure in ten years, that is about 15 at 1 in 200."
+alternatives = ["25, a heavier tail", "10, a lighter one"]
+disproof = "The insurer's scenario workshops, or loss events, putting the 1-in-20 cost of a failure well away from 15."
+invented = true
+
+[[assumption]]
+id = "operational.catastrophe_multiplier"
+value = 2
+unit = "ratio (failures per year in a year with a catastrophe over other years)"
+owner = "Chief risk officer (invented role)"
+reason = "Controls fail more often under strain (section 6.7), so failures are twice as frequent in a year with any catastrophe loss. Invented."
+alternatives = ["1, failures unrelated to catastrophes", "3, for a firm whose claims systems are stretched by a storm"]
+disproof = "Loss events no more frequent in years with catastrophes than in others, or far more frequent than twice."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

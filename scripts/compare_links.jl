@@ -1,7 +1,8 @@
 # Compare required capital, and its split by class, when only the link
-# between the classes changes. The model runs with the shared inflation
-# and the reserves switched off, so that only the link changes; its figures therefore differ
-# from those of run_model.jl.
+# between the classes changes. The model runs with every risk but premium
+# risk switched off (inflation, reserves, market, default and operational),
+# so that only the link changes; its figures therefore differ from those of
+# run_model.jl.
 #
 #   julia --project=. scripts/compare_links.jl --table
 #   julia --project=. scripts/compare_links.jl [--years N] [--seed S]
@@ -93,7 +94,7 @@ function model_rows(years, seed)
   out = String[]
   for spec in ("countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone")
     y = run_model(a; years = years, seed = seed, link = CapitalModel.parse_link(spec),
-                  without = ["inflation", "reserve"])
+                  without = ["inflation", "reserve", "market", "default", "operational"])
     @assert y.classes == ["property", "liability"]
     total = vec(sum(y.net; dims = 2))
     for (measure, p) in (("tvar90", 0.9), ("tvar995", 0.995))

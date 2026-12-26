@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 31
+  @test length(a.entries) == 35
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -281,7 +281,7 @@ end
 
 @testset "run_model" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve"])
+  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market"])
   @test x isa Years
   @test x.classes == ["property", "liability"]
   @test size(x.gross) == size(x.net) == (3000, 2)
@@ -294,7 +294,7 @@ end
   s = simulate_losses(a; years = 3000, seed = 3)
   @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
   @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
-  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve"])
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve", "market"])
   @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
   w = run_model(a; years = 3000, seed = 3, cover = false)
@@ -310,7 +310,7 @@ end
 
 @testset "write_years and the run summary" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  y = run_model(a; years = 500, seed = 1, without = ["reserve"])
+  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market"])
   p = tempname()
   write_years(p, y)
   r = read_years(p)
@@ -697,12 +697,16 @@ end
   # Two more columns, after the classes; no cover on old claims
   n = 4000
   on = run_model(a; years = n, seed = 2)
-  @test on.classes == ["property", "liability", "reserve_property", "reserve_liability"]
+  @test on.classes[1:4] == ["property", "liability", "reserve_property", "reserve_liability"]
   @test on.gross[:, 3:4] == on.net[:, 3:4]
   # Switched off, the other columns are exactly as before; and a risk switched off has no column
   off = run_model(a; years = n, seed = 2, without = ["reserve"])
-  @test off.classes == ["property", "liability"]
-  @test on.gross[:, 1:2] == off.gross && on.net[:, 1:2] == off.net
+  @test !any(startswith("reserve"), off.classes) && !("market_reserves" in off.classes)
+  @test off.classes == filter(c -> !startswith(c, "reserve") && c != "market_reserves", on.classes)
+  for (j, c) in enumerate(off.classes)
+    k = findfirst(==(c), on.classes)
+    @test on.gross[:, k] == off.gross[:, j] && on.net[:, k] == off.net[:, j]
+  end
   @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
   # Without inflation, each column is the bootstrap's one-year loss, linked
   W = ["inflation"]
@@ -743,4 +747,72 @@ end
   # The names that without takes
   @test CapitalModel.check_without(["inflation", "reserve"]) === nothing
   @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["reserves"])
+end
+
+@testset "market risk" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  with(kv...) = (b = deepcopy(a); foreach(p -> (b.entries[p[1]]["value"] = p[2]), kv); b)
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  cor(x, z) = m((x .- m(x)) .* (z .- m(z))) / (sd(x) * sd(z))
+  @test [a["market.assets"], a["market.duration"], a["market.yield_per_inflation"],
+         a["market.yield_sd"]] == [160, 3, 0.5, 0.5]
+  r = load_reserves(a)
+  P = CapitalModel.expected_payments(r.property)
+  L = CapitalModel.expected_payments(r.liability)
+  # Assets less the two opening reserves are own funds
+  @test abs(a["market.assets"] - sum(P) - sum(L) - a["own_funds"]) < 0.01
+  # Yields up: next year's payment is unaffected, later ones are discounted
+  # at the old yield for a year and at the new one for t - 1.5 years
+  @test value_payments(a, [1.0]; yield_change = 2.0) ≈ 1
+  @test value_payments(a, [0.0, 1.0]; yield_change = 2.0) ≈ (1.03 / 1.05)^0.5
+  @test value_payments(a, [0.0, 0.0, 1.0]; yield_change = -1.0) ≈ (1.03 / 1.02)^1.5
+  @test value_payments(a, L; yield_change = 0.0) == value_payments(a, L)
+  @test value_payments(a, L; surprise = 0.04, yield_change = 0) == value_payments(a, L; surprise = 0.04)
+  @test_throws ArgumentError value_payments(a, L; yield_change = -103.0)
+  # Section 6.5: 4% surprise inflation lifts yields 2 points; the bonds lose 9.6
+  # and, on the expected payments, the reserves gain 0.17 and 2.04
+  dy = 0.5 * 4
+  @test CapitalModel.bond_loss(a, dy) ≈ 9.6
+  gain(p, s, d) = value_payments(a, p; surprise = s) - value_payments(a, p; surprise = s, yield_change = d)
+  @test round.([gain(P, 0.04, dy), gain(L, 0.04, dy)]; digits = 2) == [0.17, 2.04]
+  # Yields up 1 point and no inflation: the reserves gain 1.05 in all
+  @test round(gain(P, 0.0, 1.0) + gain(L, 0.0, 1.0); digits = 2) == 1.05
+  # Each year's yield change: half a point per 1% of surprise, plus its own noise
+  n = 4000
+  f = inflation_factors(a; years = n, seed = 2)
+  q = with("market.yield_sd" => 0.0)
+  @test CapitalModel.yield_changes(q, f; years = n, seed = 2) ≈ 50 .* (f .- 1)
+  @test all(==(0), CapitalModel.yield_changes(q, nothing; years = n, seed = 2))
+  u = CapitalModel.yield_changes(a, nothing; years = n, seed = 2)
+  @test abs(sd(u) / 0.5 - 1) < 0.05 && abs(m(u)) < 0.03
+  @test CapitalModel.yield_changes(a, f; years = n, seed = 2) ≈ 50 .* (f .- 1) .+ u
+  @test CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 1) ==
+        CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 7)
+  @test_throws ArgumentError CapitalModel.yield_changes(a, f; years = 10, seed = 2)
+  # Two more columns after the reserves; gross equals net
+  on = run_model(a; years = n, seed = 2)
+  j = findfirst(==("market_assets"), on.classes)
+  @test on.classes[j:(j + 1)] == ["market_assets", "market_reserves"]
+  @test on.gross[:, j:(j + 1)] == on.net[:, j:(j + 1)]
+  @test on.net[:, j] ≈ [CapitalModel.bond_loss(a, d) for d in CapitalModel.yield_changes(a, f; years = n, seed = 2)]
+  # The bonds lose when the reserves gain
+  @test cor(on.net[:, j], on.net[:, j + 1]) < -0.8
+  # With no noise and a surprise near 4%, the reserves gain about 2.2 in all
+  z = run_model(q; years = n, seed = 2)
+  @test abs(m(z.net[1.035 .<= f .<= 1.045, j + 1]) + 2.2) < 0.15
+  # Switched off, market has no column and the others are unchanged;
+  # without reserves there is no market_reserves
+  for (w, gone) in ((["market"], ["market_assets", "market_reserves"]),
+                    (["reserve"], ["reserve_property", "reserve_liability", "market_reserves"]))
+    off = run_model(a; years = n, seed = 2, without = w)
+    @test off.classes == filter(c -> !(c in gone), on.classes)
+    for (k, c) in enumerate(off.classes)
+      i = findfirst(==(c), on.classes)
+      @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+    end
+  end
+  p = run_model(a; years = 300, seed = 2, ntasks = 1)
+  @test p.net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  @test CapitalModel.check_without(["inflation", "reserve", "market"]) === nothing
 end

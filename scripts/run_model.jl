@@ -20,7 +20,7 @@ usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPE
   --link SPEC  independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone
                (default: link.* in data/assumptions.toml)
   --no-cover   leave out the property catastrophe layer
-  --without LIST  risks to leave out, separated by commas: inflation, reserve
+  --without LIST  risks to leave out, separated by commas: inflation, reserve, market
   --out DIR    output directory (default out)"""
 
 function usage_error(msg)

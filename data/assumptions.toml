@@ -294,6 +294,46 @@ disproof = "Past inflation surprises that faded much faster or much slower than 
 invented = true
 
 [[assumption]]
+id = "market.assets"
+value = 160
+unit = "GBP million"
+owner = "Chief investment officer (invented role)"
+reason = "Section 2.1: the insurer holds assets of 160, all in bonds; there are no shares or other assets. Less the opening reserves of 30.000 and 69.995, they give own funds of 60."
+alternatives = ["Part of the assets in shares, which would add equity risk", "Assets equal to the reserves alone, with own funds held as cash"]
+disproof = "A balance sheet for the insurer showing assets other than 160, or assets that are not bonds."
+invented = true
+
+[[assumption]]
+id = "market.duration"
+value = 3
+unit = "per cent of value lost per point rise in yields"
+owner = "Chief investment officer (invented role)"
+reason = "Section 6.5: the bonds lose 3% of their value for each point on yields."
+alternatives = ["The reserves' own duration of about 2, to match assets to liabilities", "5, for longer bonds"]
+disproof = "The insurer's bond holdings having a modified duration well away from 3."
+invented = true
+
+[[assumption]]
+id = "market.yield_per_inflation"
+value = 0.5
+unit = "points of yield per 1% of inflation surprise"
+owner = "Chief investment officer (invented role)"
+reason = "Section 6.5: yields rise with surprise inflation, by half a point for each 1% of surprise. The new yield applies from the end of the year."
+alternatives = ["1, yields that move one for one with surprise inflation", "0, yields unrelated to inflation"]
+disproof = "Past years in which bond yields moved with claims inflation surprises by much more or much less than half a point per 1%."
+invented = true
+
+[[assumption]]
+id = "market.yield_sd"
+value = 0.5
+unit = "points of yield (standard deviation)"
+owner = "Chief investment officer (invented role)"
+reason = "Yields also move for reasons unrelated to inflation: a normal movement with a standard deviation of half a point a year. Invented."
+alternatives = ["1, for a period of unstable rates such as 2022", "0, yields moved by inflation alone"]
+disproof = "Year-on-year changes in the yields of the insurer's bonds, beyond those that followed inflation, varying by much more or much less than half a point."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

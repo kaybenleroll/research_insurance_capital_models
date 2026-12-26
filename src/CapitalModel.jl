@@ -446,6 +446,7 @@ const ASSUMPTION_IDS = [
   "reserve.liability.tail_factor",
   "link.reserve_property.rho", "link.reserve_liability.rho",
   "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
+  "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -677,7 +678,7 @@ end
 include("Reserving.jl")
 
 # The risks that `without` can switch off.
-const RISKS = ["inflation", "reserve"]
+const RISKS = ["inflation", "reserve", "market"]
 
 # Throw an ArgumentError unless every name in `without` is one of RISKS.
 function check_without(without)
@@ -705,8 +706,31 @@ function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float
   v
 end
 
+# As above, but with the yield moved from the end of the coming year: `h` =
+# (1 + expected inflation) / (1 + new yield). Year 1's payment is discounted
+# at the old yield for half a year, as before; year t's (t >= 2) at the old
+# yield for the first year and at the new one for t - 1.5 years.
+function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64,
+                          h::Float64)
+  m = 1.0
+  v = 0.0
+  for (t, x) in enumerate(payments)
+    m *= 1 + s * c^(t - 1)
+    v += x * m * (t == 1 ? g^0.5 : g * h^(t - 1.5))
+  end
+  v
+end
+
+# The yearly multiplier after the yield has moved by `dy` points (2.0 is two
+# points): (1 + expected inflation) / (1 + yield + dy / 100).
+function moved_multiplier(a::Assumptions, dy::Real)
+  y = num(a, "economy.yield") + dy / 100
+  y > -1 || throw(ArgumentError("the yield after a change of $dy points must be above -100%, got $(100y)%"))
+  (1 + num(a, "economy.expected_inflation")) / (1 + y)
+end
+
 """
-    value_payments(a, payments; surprise = 0.0) -> Float64
+    value_payments(a, payments; surprise = 0.0, yield_change = 0.0) -> Float64
 
 The start-of-year value of `payments`, a list of payments at today's prices,
 one per future year, the first falling in the coming year. Each payment falls
@@ -716,14 +740,70 @@ expected inflation the value is the sum of the payments. `surprise` is the
 year's inflation surprise, a fraction (0.04 is 4%): it multiplies every
 payment by 1 + surprise, and carries on into each later year at
 `economy.inflation.carry_over` times the year before, so year t's payment is
-multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)). Throws an `ArgumentError`
-for a surprise of -1 or less.
+multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)).
+
+`yield_change` is a move in the yield, in points (2.0 is two points), that
+applies from the end of the coming year: year 1's payment is unaffected, and
+year t's is discounted at the old yield for one year and at the new yield for
+t - 1.5 years. With `yield_change` 0 the value is exactly as without it.
+Throws an `ArgumentError` for a surprise of -1 or less, or a new yield of
+-100% or less.
 """
-function value_payments(a::Assumptions, payments::AbstractVector{<:Real}; surprise::Real = 0.0)
+function value_payments(a::Assumptions, payments::AbstractVector{<:Real}; surprise::Real = 0.0,
+                        yield_change::Real = 0.0)
   surprise > -1 || throw(ArgumentError("surprise must be above -1, got $surprise"))
   g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
-  discounted_value(payments, Float64(surprise), g, num(a, "economy.inflation.carry_over"))
+  c = num(a, "economy.inflation.carry_over")
+  yield_change == 0 && return discounted_value(payments, Float64(surprise), g, c)
+  discounted_value(payments, Float64(surprise), g, c, moved_multiplier(a, yield_change))
 end
+
+# ---------------------------------------------------------------------------
+# Market risk: bonds and the reserves' response to yields (docs/capital-models.md section 6.5)
+# ---------------------------------------------------------------------------
+
+# The generator for one (seed, simulated year) of the yield's own movement.
+yield_rng(seed, year) =
+  keyed_rng("CapitalModel.yield_moves seed=$(seed) year=$(year)")
+
+"""
+    yield_changes(a, f; years, seed, ntasks = Threads.nthreads()) -> Vector{Float64}
+
+One change in the yield per simulated year, in points (2.0 is two points):
+`market.yield_per_inflation` points per 1% of inflation surprise (`f[i] - 1`,
+where `f` is `inflation_factors`, or no surprise if `f` is `nothing`), plus an
+unrelated normal movement with standard deviation `market.yield_sd` points.
+Each (seed, simulated year) has its own generator, so the result does not
+depend on `ntasks` or on the number of threads.
+"""
+function yield_changes(a::Assumptions, f; years::Integer, seed::Integer,
+                       ntasks::Integer = Threads.nthreads())::Vector{Float64}
+  years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  f === nothing || length(f) == years ||
+    throw(ArgumentError("need one inflation factor per year ($years), got $(length(f))"))
+  k = num(a, "market.yield_per_inflation")
+  sd = num(a, "market.yield_sd")
+  dy = Vector{Float64}(undef, years)
+  function fill_rows!(rows)
+    for i in rows
+      s = f === nothing ? 0.0 : f[i] - 1
+      dy[i] = k * 100 * s + sd * randn(yield_rng(seed, i))
+    end
+  end
+  bounds = [div(years * j, ntasks) for j in 0:ntasks]
+  tasks = [Threads.@spawn fill_rows!((bounds[j] + 1):bounds[j + 1]) for j in 1:ntasks]
+  foreach(wait, tasks)
+  dy
+end
+
+"""
+    bond_loss(a, dy) -> Float64
+
+The loss on the bonds when the yield rises by `dy` points: `market.assets`
+times `market.duration` per cent per point. A rise is a loss (positive).
+"""
+bond_loss(a::Assumptions, dy::Real) = num(a, "market.assets") * num(a, "market.duration") / 100 * dy
 
 # The generator of the link between one class's new business and its reserves.
 reserve_link_rng(seed, class) =
@@ -736,12 +816,19 @@ reserve_link_rng(seed, class) =
 # payments are paired with its gross loss by a Gaussian link of
 # `link.reserve_<class>.rho` on the loss before inflation, then each row is
 # valued with its year's surprise, less the opening reserve.
+#
+# `dy` is each year's change in the yield in points (`yield_changes`), or
+# `nothing` without market risk. The second result is then the change in the
+# value of both classes' linked rows when the yield moves by `dy`, at the
+# year's surprise: negative when yields rise. It is `nothing` if `dy` is.
 function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
-                         seed::Integer, ntasks::Integer)
+                         seed::Integer, ntasks::Integer, dy = nothing)
   r = load_reserves(a)
   g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
   c = num(a, "economy.inflation.carry_over")
   out = zeros(years, 2)
+  h = dy === nothing ? nothing : [moved_multiplier(a, d) for d in dy]
+  moved = dy === nothing ? nothing : zeros(years)
   for (j, (name, t)) in enumerate((("property", r.property), ("liability", r.liability)))
     rows = simulate_reserve(t; years = years, seed = seed, name = name, ntasks = ntasks)
     opening = discounted_value(expected_payments(t), 0.0, g, c)
@@ -750,11 +837,16 @@ function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Intege
                     reserve_link_rng(seed, name))
     idx = link_order(gross[:, j], before, s)
     for i in 1:years
-      out[i, j] = (f === nothing ? before[idx[i]] :
-                   discounted_value(view(rows, idx[i], :), f[i] - 1, g, c)) - opening
+      v = f === nothing ? before[idx[i]] :
+          discounted_value(view(rows, idx[i], :), f[i] - 1, g, c)
+      out[i, j] = v - opening
+      if moved !== nothing
+        si = f === nothing ? 0.0 : f[i] - 1
+        moved[i] += discounted_value(view(rows, idx[i], :), si, g, c, h[i]) - v
+      end
     end
   end
-  out
+  out, moved
 end
 
 # ---------------------------------------------------------------------------
@@ -861,8 +953,19 @@ that class's reserves: the start-of-year value (`value_payments`) of the
 `simulate_reserve` row, less the value of the expected payments. Each row is
 linked to its class's gross loss before inflation by a Gaussian link of
 `link.reserve_<class>.rho`, then valued with that year's inflation surprise
-(`factor - 1`). Old claims have no cover, so gross equals net. `without` takes
-`"inflation"` and `"reserve"`, and a risk that is switched off has no column.
+(`factor - 1`). Old claims have no cover, so gross equals net.
+
+Unless `"market"` is in `without`, the yield moves each year by
+`yield_changes` (with the year's surprise, or none without inflation), and
+`market_assets` follows: the loss on the bonds, `bond_loss`. Unless
+`"reserve"` is also in `without`, `market_reserves` follows that: the change
+in the value of both classes' linked reserve rows when the yield moves, at the
+year's surprise, so negative when yields rise. Both have gross equal to net.
+
+`without` takes `"inflation"`, `"reserve"` and `"market"`, and a risk that is
+switched off has no column. The columns are, in order: `property`,
+`liability`, `reserve_property`, `reserve_liability`, `market_assets`,
+`market_reserves`, each present only if its risks are on.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
@@ -878,9 +981,10 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   end
   y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
   f = "inflation" in without ? nothing : inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
+  dy = "market" in without ? nothing : yield_changes(a, f; years = years, seed = seed, ntasks = ntasks)
   # Reserves are linked to the classes' gross losses before inflation.
-  res = "reserve" in without ? nothing :
-        reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks)
+  res, moved = "reserve" in without ? (nothing, nothing) :
+               reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks, dy = dy)
   # link_years returns property then liability; the reserve columns are
   # appended only afterwards, so the positional access below is safe.
   if f !== nothing
@@ -892,10 +996,23 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
     y.gross[:, 2] .*= f
     y.net[:, 2] .*= f
   end
-  res === nothing && return y
-  # No cover on old claims: gross equals net.
-  Years(vcat(y.classes, ["reserve_property", "reserve_liability"]),
-        hcat(y.gross, res), hcat(y.net, res))
+  # The further columns, in order: each one's name, gross loss and net loss.
+  names = copy(y.classes)
+  gcols = Vector{Float64}[]
+  ncols = Vector{Float64}[]
+  add!(name, g, n) = (push!(names, name); push!(gcols, g); push!(ncols, n))
+  if res !== nothing
+    # No cover on old claims: gross equals net.
+    add!("reserve_property", res[:, 1], res[:, 1])
+    add!("reserve_liability", res[:, 2], res[:, 2])
+  end
+  if dy !== nothing
+    b = [bond_loss(a, d) for d in dy]
+    add!("market_assets", b, b)
+    moved === nothing || add!("market_reserves", moved, moved)
+  end
+  isempty(gcols) && return y
+  Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))
 end
 """
     write_years(path, y::Years)

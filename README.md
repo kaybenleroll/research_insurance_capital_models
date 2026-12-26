@@ -135,6 +135,7 @@ just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
 just run scripts/run_model.jl --without inflation
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
+just run scripts/reserve_risk.jl --years 100000 --seed 2026
 ```
 
 `scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
@@ -230,6 +231,50 @@ were drawn from a random generator and scaled to give those figures, so it is
 no evidence for them. Reserves are not yet part of the capital figures:
 `scripts/run_model.jl` still covers next year's business only.
 
+**Simulating one year.** The formulas give a standard deviation only, and a
+99.5% figure needs a whole distribution. `simulate_reserve(t; years, seed,
+name)` simulates the one-year result by re-reserving, the "actuary in the
+box" of section 6.4. It bootstraps Mack's model, not the over-dispersed
+Poisson model, because only Mack's rests on the assumptions behind the
+Merz-Wüthrich formula, so only it can be checked against it (England, Verrall
+and Wüthrich, 2019, sections 2.2 and 3.2, and Appendix 1). For each simulated
+year it resamples the scaled residuals of the past individual factors, with
+Mack's bias adjustment and after subtracting their mean, and refits the
+factors. The paper's steps do not say to subtract the mean, but without it
+the average result on the Taylor-Ashe data is about 0.3% of the reserve
+instead of zero. It then draws next year's cumulative amounts, and the tail
+payment, from gamma distributions with Mack's mean and variance. Last, it adds
+that new diagonal to the original triangle, not the resampled one, refits
+and projects. A row holds next year's payments and then the re-estimated
+payments of each later year. Its total less the opening reserve is that
+simulated year's one-year loss. `simulate_ultimate` runs the same
+simulation to the end and gives each simulated year's total future payments.
+Each (seed, class, simulated year) has its own generator, so results are the
+same on any number of threads. With 400,000 simulations, on both published
+triangles and both of ours, the standard deviations are within 1% of the
+Merz-Wüthrich and Mack totals. The Taylor-Ashe one-year 99.5% VaR is within
+2% of the published 4,867,412.
+
+**The tail** has no estimation error, because nothing was estimated: the
+liability factor of 1.01 is a judgement, not a fit. Its payment still varies,
+with the last column's variance.
+
+**The script.** `scripts/reserve_risk.jl [--years N] [--seed S]` (defaults
+100000 and 2026) prints CSV with the header
+`class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995`, to three
+decimals: `one_year` and then `ultimate`, for `property`, `liability` and
+`together`. `together` adds the two classes, taken as independent. The
+mean and VaR are of the loss: the simulated outcome less the opening
+reserve. With the defaults:
+
+    class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995
+    property,one_year,30.000,3.000,2.992,0.002,7.875
+    property,ultimate,30.000,3.395,3.393,0.002,8.979
+    liability,one_year,69.995,9.512,9.528,0.029,26.035
+    liability,ultimate,69.995,14.578,14.602,0.037,41.499
+    together,one_year,99.995,9.974,9.996,0.031,27.310
+    together,ultimate,99.995,14.968,15.001,0.039,41.869
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
@@ -238,7 +283,15 @@ no evidence for them. Reserves are not yet part of the capital figures:
   (see "Reserve risk" above) but is not yet part of the capital figures, and
   there is no market risk, credit risk (including reinsurer default) or
   operational risk.
-- **A one-year horizon**, with no run-off to ultimate.
+- **The chain ladder may be the wrong model.** The reserve figures describe
+  variation around the chain ladder and assume that it is right (Appendix
+  A.5).
+- **Only what the triangle has seen.** Causes that the triangle has never
+  seen, such as a court ruling or a new kind of claim, are not covered, and
+  neither is error in the tail factor.
+- **A one-year horizon in the capital figures.** `scripts/reserve_risk.jl`
+  also runs the reserves off to ultimate, but the capital figures use one
+  year only.
 - **No independent validation.** Nobody other than the builders has checked
   the model (section 9.4).
 - **Not an SCR.** The figures are research results for an invented firm, not a

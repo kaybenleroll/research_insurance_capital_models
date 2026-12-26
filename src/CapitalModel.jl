@@ -9,7 +9,7 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   run_model, write_years, inflation_factors,
   seed_range, simulation_range,
   Triangle, read_triangle, chain_ladder, mack_errors, merz_wuthrich_errors,
-  one_year_result, load_reserves
+  one_year_result, load_reserves, simulate_reserve, simulate_ultimate
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256

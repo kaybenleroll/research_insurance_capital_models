@@ -321,3 +321,153 @@ function load_reserves(a::Assumptions; dir::AbstractString = joinpath(@__DIR__, 
   l = read_triangle(joinpath(dir, "triangle_liability.csv"); tail = num(a, "reserve.liability.tail_factor"))
   (property = restate(p, r), liability = restate(l, r))
 end
+
+# ---------------------------------------------------------------------------
+# The bootstrap of Mack's model: actuary in the box (section 6.4, Appendix A.4)
+# ---------------------------------------------------------------------------
+
+# What every simulated year of a triangle shares: Mack's parameters and the
+# pool of scaled residuals, bias-adjusted and with their mean taken off.
+function bootstrap_setup(t::Triangle)
+  n = size(t.paid, 1)
+  f, s, s2 = mack_parameters(t)
+  pool = Float64[]
+  for k in 1:(n - 2)
+    s2[k] > 0 || continue
+    for i in 1:(n - k)
+      c = t.paid[i, k]
+      push!(pool, sqrt((n - k) / (n - k - 1)) * sqrt(c) * (t.paid[i, k + 1] / c - f[k]) / sqrt(s2[k]))
+    end
+  end
+  isempty(pool) && throw(ArgumentError("the triangle has no scatter to resample"))
+  pool .-= sum(pool) / length(pool)
+  (n = n, f = f, s = s, s2 = s2, pool = pool)
+end
+
+# The generator for one (seed, class, simulated year) of the reserve bootstrap.
+reserve_rng(seed, name, year) =
+  keyed_rng("CapitalModel.simulate_reserve seed=$(seed) class=$(name) year=$(year)")
+
+# A gamma draw with the given mean and variance; the mean itself when the
+# variance or the mean is not positive.
+function gamma_draw(rng, mean::Float64, var::Float64)
+  (mean > 0 && var > 0) || return max(mean, 0.0)
+  rand_gamma(rng, mean^2 / var) * (var / mean)
+end
+
+# Resampled factors: each past individual factor is replaced by
+# f_k + r* sigma_k / sqrt(C_ik), with r* drawn from the pool, and the factors
+# refitted with the original weights. Draws column by column, oldest row first.
+function resampled_factors(rng, t::Triangle, b)
+  fs = similar(b.f)
+  for k in 1:(b.n - 1)
+    z = 0.0
+    for i in 1:(b.n - k)
+      z += sqrt(t.paid[i, k]) * b.pool[rand(rng, 1:length(b.pool))]
+    end
+    fs[k] = b.f[k] + sqrt(b.s2[k]) * z / b.s[k]
+  end
+  fs
+end
+
+# One step of origin year i from amount c in column k (k = n is the tail
+# step): the next cumulative amount.
+function next_amount(rng, t::Triangle, b, fs, c::Float64, k::Int)
+  if k < b.n
+    gamma_draw(rng, fs[k] * c, b.s2[k] * c)
+  else
+    t.tail > 1 ? c + gamma_draw(rng, (t.tail - 1) * c, b.s2[end] * c) : c
+  end
+end
+
+# Number of future calendar years of a triangle: n - 1, and one more for a tail.
+future_years(t::Triangle) = size(t.paid, 1) - 1 + (t.tail > 1)
+
+# Run `fill!(rows)` over 1:years in `ntasks` tasks of consecutive rows.
+function in_tasks(fill!::Function, years::Integer, ntasks::Integer)
+  bounds = [div(years * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+end
+
+"""
+    simulate_reserve(t; years, seed, name, ntasks = Threads.nthreads()) -> Matrix{Float64}
+
+One-year results by re-reserving, bootstrapping Mack's model (section 6.4,
+Appendix A.4). Row `y` is simulated year `y`; column 1 holds next year's
+payments, and column `j > 1` the payments then expected in future year `j`,
+re-estimated. A row's total less the opening reserve is that year's one-year
+loss. Each simulated year: resample the scaled residuals (bias-adjusted, mean
+taken off) to get new factors; draw next year's cumulative amounts, and the
+tail payment, from gamma distributions with Mack's mean and variance; add that
+diagonal to the original triangle, refit and project, with the tail kept.
+Each (seed, `name`, simulated year) has its own generator, so the result does
+not depend on `ntasks` or on the number of threads.
+"""
+function simulate_reserve(t::Triangle; years::Integer, seed::Integer, name::AbstractString,
+                          ntasks::Integer = Threads.nthreads())::Matrix{Float64}
+  years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  b = bootstrap_setup(t)
+  n = b.n
+  out = zeros(years, future_years(t))
+  function fill_rows!(rows)
+    next = zeros(n)
+    for y in rows
+      rng = reserve_rng(seed, name, y)
+      fs = resampled_factors(rng, t, b)
+      for i in 1:n
+        next[i] = next_amount(rng, t, b, fs, latest(t, i), n + 1 - i)
+        out[y, 1] += next[i] - latest(t, i)
+      end
+      _, fn = reestimate(t, next)
+      for i in 2:n
+        c = next[i]
+        for k in (n + 2 - i):(n - 1)
+          out[y, k + i - n] += c * (fn[k] - 1)
+          c *= fn[k]
+        end
+        t.tail > 1 && (out[y, i] += c * (t.tail - 1))
+      end
+    end
+  end
+  in_tasks(fill_rows!, years, ntasks)
+  out
+end
+
+"""
+    simulate_ultimate(t; years, seed, name, ntasks = Threads.nthreads()) -> Vector{Float64}
+
+Total future payments of each simulated year, run to the end by the same
+bootstrap as `simulate_reserve` (with the same generator, so next year's
+payments are the same), drawing every later year from Mack's model with the
+resampled factors and then the tail.
+"""
+function simulate_ultimate(t::Triangle; years::Integer, seed::Integer, name::AbstractString,
+                           ntasks::Integer = Threads.nthreads())::Vector{Float64}
+  years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  b = bootstrap_setup(t)
+  n = b.n
+  out = zeros(years)
+  function fill_rows!(rows)
+    c = zeros(n)
+    for y in rows
+      rng = reserve_rng(seed, name, y)
+      fs = resampled_factors(rng, t, b)
+      for i in 1:n
+        c[i] = latest(t, i)
+      end
+      # Calendar year by calendar year; origin year i is in column n + j - i
+      # before the step of future year j.
+      for j in 1:future_years(t), i in 1:n
+        k = n + j - i
+        k <= n || continue
+        c[i] = next_amount(rng, t, b, fs, c[i], k)
+      end
+      out[y] = sum(c[i] - latest(t, i) for i in 1:n)
+    end
+  end
+  in_tasks(fill_rows!, years, ntasks)
+  out
+end

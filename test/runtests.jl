@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 25
+  @test length(a.entries) == 26
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -556,4 +556,46 @@ end
     write(p, "origin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90\n3,56,,\n")
     @test_throws ArgumentError read_triangle(p)
   end
+end
+
+@testset "our reserving triangles" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  near(x, z, d) = length(x) == length(z) && all(abs.(collect(x) .- collect(z)) .<= d)
+  @test a["reserve.liability.tail_factor"] == 1.01
+  r = load_reserves(a)
+  @test keys(r) == (:property, :liability)
+  @test r.property isa Triangle && r.liability isa Triangle
+  @test r.property.tail == 1.0 && r.liability.tail == 1.01
+  @test size(r.property.paid) == (6, 6) && size(r.liability.paid) == (10, 10)
+  for (t, res, one, ult) in ((r.property, 30.000, 3.000, 3.395), (r.liability, 69.995, 9.512, 14.578))
+    @test near([sum(chain_ladder(t).reserves), merz_wuthrich_errors(t).total, mack_errors(t).total],
+               [res, one, ult], 0.002)
+  end
+  # Restated: the oldest first payment carries five later years and half its own
+  rate = Dict(1 => 0.020, 2 => 0.025, 3 => 0.020, 4 => 0.030, 5 => 0.025,
+              6 => 0.030, 7 => 0.060, 8 => 0.080, 9 => 0.050, 10 => 0.035)
+  later(c) = prod(1 + rate[d] for d in (c + 1):10; init = 1.0)
+  @test r.property.paid[1, 1] ≈ 13.79 * sqrt(1.025) * later(5)
+  @test r.liability.paid[1, 1] ≈ 2.63 * sqrt(1.02) * later(1)
+  @test r.liability.paid[10, 1] ≈ 5.72 * sqrt(1.035)
+  @test r.property.paid[1, 2] ≈ r.property.paid[1, 1] + (24.76 - 13.79) * sqrt(1.03) * later(6)
+  @test near([r.property.paid[1, 1], r.liability.paid[1, 1], r.liability.paid[10, 1]], [17.8902, 3.7570, 5.8192], 0.001)
+  # As paid, the liability one-year error is 13.2% of the reserve; restated, 13.6%
+  p = read_triangle(joinpath(@__DIR__, "..", "data", "triangle_liability.csv"); tail = 1.01)
+  @test round(merz_wuthrich_errors(p).total / sum(chain_ladder(p).reserves); digits = 3) == 0.132
+  @test round(merz_wuthrich_errors(r.liability).total / sum(chain_ladder(r.liability).reserves); digits = 3) == 0.136
+  # The reserves add up to the expected payments by future year
+  @test round.(CapitalModel.expected_payments(r.property); digits = 2) == [20.81, 6.01, 2.71, 0.37, 0.10]
+  @test sum(CapitalModel.expected_payments(r.liability)) ≈ sum(chain_ladder(r.liability).reserves)
+  # Every calendar year the triangle needs must have a rate
+  @test_throws ArgumentError CapitalModel.restate(r.property, Dict(y => 0.02 for y in 6:10))
+  @test CapitalModel.restate(read_triangle(joinpath(@__DIR__, "..", "data", "triangle_property.csv")),
+                             Dict(y => 0.0 for y in 5:10)).paid[1, 1] ≈ 13.79
+  # A tail factor below 1 is refused
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  t = TOML.parsefile(path)
+  only(filter(x -> x["id"] == "reserve.liability.tail_factor", t["assumption"]))["value"] = 0.99
+  q = tempname()
+  open(io -> TOML.print(io, t), q, "w")
+  @test_throws ArgumentError load_assumptions(q)
 end

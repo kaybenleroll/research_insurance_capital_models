@@ -259,3 +259,65 @@ function one_year_result(t::Triangle, next::AbstractVector{<:Real})
   u, _ = reestimate(t, next)
   (loss = u .- chain_ladder(t).ultimates,)
 end
+
+# ---------------------------------------------------------------------------
+# Our triangles, restated to today's prices
+# ---------------------------------------------------------------------------
+
+# Calendar year => claims inflation rate, from a file with the header
+# `calendar_year,rate`.
+function read_rates(path::AbstractString)::Dict{Int, Float64}
+  lines = filter(l -> !isempty(l) && !startswith(l, "#"), strip.(collect(eachline(path))))
+  (!isempty(lines) && strip.(split(lines[1], ',')) == ["calendar_year", "rate"]) ||
+    throw(ArgumentError("$path: the header must be calendar_year,rate"))
+  r = Dict{Int, Float64}()
+  for l in lines[2:end]
+    f = strip.(split(l, ','))
+    length(f) == 2 || throw(ArgumentError("$path: bad line $l"))
+    r[parse(Int, f[1])] = parse(Float64, f[2])
+  end
+  r
+end
+
+"""
+    restate(t, rates) -> Triangle
+
+`t` with every past payment restated to prices at the valuation date. The
+latest diagonal is calendar year `maximum(keys(rates))`, so cell `(i, k)` was
+paid in calendar year `last + i + k - n - 1`. Each yearly (not cumulative)
+payment is multiplied by `(1 + rate in its year)^0.5` and by `1 + rate` of
+every later year up to the last, then added up again. The tail is kept.
+Throws an `ArgumentError` unless `rates` has every calendar year from
+`last - n + 1` to `last`.
+"""
+function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
+  n = size(t.paid, 1)
+  last = maximum(keys(rates))
+  all(c -> haskey(rates, c), (last - n + 1):last) ||
+    throw(ArgumentError("need a rate for every calendar year from $(last - n + 1) to $last"))
+  factor(c) = sqrt(1 + rates[c]) * prod((1 + rates[d] for d in (c + 1):last); init = 1.0)
+  p = fill(NaN, n, n)
+  for i in 1:n
+    cum = 0.0
+    for k in 1:(n + 1 - i)
+      paid = t.paid[i, k] - (k > 1 ? t.paid[i, k - 1] : 0.0)
+      cum += paid * factor(last + i + k - n - 1)
+      p[i, k] = cum
+    end
+  end
+  Triangle(p; tail = t.tail)
+end
+
+"""
+    load_reserves(a; dir = <the repository's data directory>) -> (property, liability)
+
+Each class's claims triangle, `triangle_property.csv` and
+`triangle_liability.csv`, restated by `claims_inflation.csv` (see `restate`).
+Property has no tail; liability's is `reserve.liability.tail_factor`.
+"""
+function load_reserves(a::Assumptions; dir::AbstractString = joinpath(@__DIR__, "..", "data"))
+  r = read_rates(joinpath(dir, "claims_inflation.csv"))
+  p = read_triangle(joinpath(dir, "triangle_property.csv"))
+  l = read_triangle(joinpath(dir, "triangle_liability.csv"); tail = num(a, "reserve.liability.tail_factor"))
+  (property = restate(p, r), liability = restate(l, r))
+end

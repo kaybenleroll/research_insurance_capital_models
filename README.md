@@ -41,7 +41,9 @@ All money is in GBP millions. The section numbers refer to
 [docs/capital-models.md](docs/capital-models.md).
 
 **The assumptions file.** Every input lives in `data/assumptions.toml`, one
-`[[assumption]]` table per value, never in the code (section 11.3). Each entry
+`[[assumption]]` table per value, never in the code (section 11.3), except the
+claims triangles and past claims inflation, which are data files of their own
+(see "Reserve risk" below). Each entry
 has an `id`, its `value` and `unit`, an `owner`, the `reason` for it, the
 `alternatives` considered, what would show it to be wrong (`disproof`) and
 whether it is `invented`. Every value here is invented. The plan's loss ratios
@@ -197,12 +199,45 @@ reproduce the published reserve, one-year and ultimate standard errors:
 actual next diagonal the total loss is 40,075. None of this changes a figure
 that the model prints.
 
+**Our triangles.** The insurer's reserves of 100 had no claims history behind
+them. `data/triangle_property.csv` and `data/triangle_liability.csv` are an
+invented claims triangle for each class, of cumulative payments in GBP
+millions, and `data/claims_inflation.csv` is the past claims inflation by
+calendar year. The two triangles and the past inflation are the assumption:
+they are data files, not entries in `data/assumptions.toml`. Property runs off
+within its six years and has no tail. Liability has a tail factor of 1.01, a
+judgement held as `reserve.liability.tail_factor` (invented; at least 1; the
+last factor seen is 1.014). `load_reserves(a)` returns both triangles,
+restated, each with its tail.
+
+**Restated to today's prices.** Every past payment is restated to prices at
+the valuation date before the chain ladder is fitted. Origin year i after k
+years is paid in calendar year c = i + k - 1, and the latest diagonal is
+calendar year 10. Each yearly (not cumulative) payment is multiplied by
+(1 + rate in c)^0.5, for the half year of inflation since it was paid on
+average, and by (1 + rate) for every later year up to 10. The payments are
+then added up again. Restating does not lower the risk: liability's one-year
+error is 13.2% of its reserve as paid, and 13.6% restated. It is done
+because it is the right order of work, and because it lets future inflation
+be set separately.
+
+**By construction, not evidence.** Restated, the reserves are 30.000 for
+property and 69.995 for liability. Their one-year standard errors are 3.000
+and 9.512, and their errors to ultimate 3.395 and 14.578. Taken as
+independent, the two give about 10 over one year and 15 to ultimate, the
+figures in section 6.4. That agreement is by construction: the triangles
+were drawn from a random generator and scaled to give those figures, so it is
+no evidence for them. Reserves are not yet part of the capital figures:
+`scripts/run_model.jl` still covers next year's business only.
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
   and none has been fitted or tested against experience.
-- **Premium risk only.** There is no reserve risk, market risk, credit risk
-  (including reinsurer default) or operational risk.
+- **Premium risk only in the capital figures.** Reserve risk is measured
+  (see "Reserve risk" above) but is not yet part of the capital figures, and
+  there is no market risk, credit risk (including reinsurer default) or
+  operational risk.
 - **A one-year horizon**, with no run-off to ultimate.
 - **No independent validation.** Nobody other than the builders has checked
   the model (section 9.4).

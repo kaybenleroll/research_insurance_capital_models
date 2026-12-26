@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 24
+  @test length(a.entries) == 25
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -281,7 +281,7 @@ end
 
 @testset "run_model" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  x = run_model(a; years = 3000, seed = 3, link = Independent())
+  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation"])
   @test x isa Years
   @test x.classes == ["property", "liability"]
   @test size(x.gross) == size(x.net) == (3000, 2)
@@ -294,7 +294,7 @@ end
   s = simulate_losses(a; years = 3000, seed = 3)
   @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
   @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
-  z = run_model(a; years = 3000, seed = 3, link = Comonotone())
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation"])
   @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
   w = run_model(a; years = 3000, seed = 3, cover = false)
@@ -403,4 +403,57 @@ end
   @test k ≈ [106 * 316 / 558 - 50, 106 * 242 / 558 - 40]
   @test sum(k) ≈ required_capital(t, 90, 0.9; measure = :var)
   @test_throws ArgumentError allocated_var_capital(y.net, [50.0], 0.9)
+end
+
+@testset "shared inflation" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  @test a["economy.inflation.cv"] == 0.04
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  f = inflation_factors(a; years = 20_000, seed = 1)
+  @test f isa Vector{Float64} && length(f) == 20_000 && all(>(0), f)
+  @test abs(m(f) - 1) < 0.002 && abs(sd(f) - 0.04) < 0.002
+  # A short run is the start of a long one, and the split of the work does not matter
+  @test inflation_factors(a; years = 100, seed = 1) == f[1:100]
+  @test inflation_factors(a; years = 300, seed = 4, ntasks = 1) ==
+        inflation_factors(a; years = 300, seed = 4, ntasks = 7)
+  @test inflation_factors(a; years = 300, seed = 4) != inflation_factors(a; years = 300, seed = 5)
+  @test isempty(inflation_factors(a; years = 0, seed = 1))
+  @test_throws ArgumentError inflation_factors(a; years = -1, seed = 1)
+  @test_throws ArgumentError inflation_factors(a; years = 10, seed = 1, ntasks = 0)
+  # Link first, then inflate: row i of both classes takes year i's factor
+  n = 2000
+  s = simulate_losses(a; years = n, seed = 2)
+  g = inflation_factors(a; years = n, seed = 2)
+  for l in (Independent(), GaussianLink(0.25), TLink(0.25, 5), Comonotone(), Countermonotone())
+    on = run_model(a; years = n, seed = 2, link = l)
+    off = run_model(a; years = n, seed = 2, link = l, without = ["inflation"])
+    @test isapprox(on.gross[:, 2], off.gross[:, 2] .* g; rtol = 1e-12)
+    @test on.net[:, 2] == on.gross[:, 2]
+    @test isapprox(on.gross[:, 1] .- off.gross[:, 1], (s.attritional[:, 1] .+ s.large[:, 1]) .* (g .- 1); atol = 1e-9)
+    # Catastrophe losses are not inflated, so the recoveries do not change
+    @test isapprox(on.gross .- on.net, off.gross .- off.net; atol = 1e-9)
+  end
+  # Inflation is on unless switched off, and off gives the uninflated simulation
+  d = run_model(a; years = n, seed = 2)
+  @test d.gross == run_model(a; years = n, seed = 2, without = String[]).gross
+  @test d.gross != run_model(a; years = n, seed = 2, without = ["inflation"]).gross
+  @test run_model(a; years = n, seed = 2, without = ["inflation"]).gross[:, 1] ==
+        s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
+  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  # With no spread every factor is 1 and nothing moves
+  b = deepcopy(a)
+  b.entries["economy.inflation.cv"]["value"] = 0.0
+  @test all(==(1), inflation_factors(b; years = 100, seed = 1))
+  z = run_model(b; years = 500, seed = 2)
+  o = run_model(b; years = 500, seed = 2, without = ["inflation"])
+  @test z.gross == o.gross && z.net == o.net
+  # Unknown names are refused
+  @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["nope"])
+  @test_throws ArgumentError simulation_range(a; years = 10, seed = 1, without = ["nope"])
+  r = simulation_range(a; years = 1000, seed = 4, batches = 3, without = ["inflation"])
+  ts = [vec(sum(run_model(a; years = 1000, seed = k, without = ["inflation"]).net, dims = 2)) for k in 4:6]
+  v = [value_at_risk(x, 0.995) for x in ts]
+  @test r.var995 == seed_range(v[1], v)
+  @test r != simulation_range(a; years = 1000, seed = 4, batches = 3)
 end

@@ -6,7 +6,7 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   Independent, GaussianLink, TLink, Comonotone, Countermonotone,
   link_scores, link_years,
   Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
-  run_model, write_years,
+  run_model, write_years, inflation_factors,
   seed_range, simulation_range
 
 using Random: Xoshiro, randn, rand
@@ -426,6 +426,7 @@ const ASSUMPTION_IDS = [
   "loss.liability.large.frequency", "loss.liability.large.severity_mean",
   "loss.liability.large.severity_cv",
   "link.type", "link.rho", "link.degrees_of_freedom",
+  "economy.inflation.cv",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -614,6 +615,53 @@ function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
 end
 
 # ---------------------------------------------------------------------------
+# Shared claims inflation (docs/capital-models.md section 9.7)
+# ---------------------------------------------------------------------------
+
+# The generator for one (seed, simulated year) of the inflation surprise.
+inflation_rng(seed, year) =
+  keyed_rng("CapitalModel.inflation_factors seed=$(seed) year=$(year)")
+
+"""
+    inflation_factors(a; years, seed, ntasks = Threads.nthreads()) -> Vector{Float64}
+
+One claims inflation factor per simulated year: lognormal with mean 1 and
+coefficient of variation `economy.inflation.cv`. `run_model` multiplies
+property's attritional and large losses, and liability's losses, in row `i`
+by factor `i`. Each (seed, simulated year) has its own generator, built
+from the SHA-256 of a text key, so the result does not depend on `ntasks` or on
+the number of threads, and a shorter run is the start of a longer one.
+"""
+function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
+                           ntasks::Integer = Threads.nthreads())::Vector{Float64}
+  years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  d = lognormal(1.0, num(a, "economy.inflation.cv"))
+  f = Vector{Float64}(undef, years)
+  function fill_rows!(rows)
+    for i in rows
+      f[i] = rand(inflation_rng(seed, i), d)
+    end
+  end
+  bounds = [div(years * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  f
+end
+
+# The risks that `without` can switch off.
+const RISKS = ["inflation"]
+
+# Throw an ArgumentError unless every name in `without` is one of RISKS.
+function check_without(without)
+  for w in without
+    (w isa AbstractString && w in RISKS) ||
+      throw(ArgumentError("unknown risk $(repr(w)) in without: use $(join(RISKS, ", "))"))
+  end
+  nothing
+end
+
+# ---------------------------------------------------------------------------
 # One whole run: simulate, apply the cover, link the classes
 # ---------------------------------------------------------------------------
 
@@ -684,16 +732,24 @@ function net_premiums(a::Assumptions; cover::Bool = true)::Vector{Float64}
 end
 
 """
-    run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads()) -> Years
+    run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
+              without = String[]) -> Years
 
 One whole run. Simulate gross losses with `simulate_losses`, apply the
 property `Layer` to each year's catastrophe loss (skipped if `cover` is
 false), then pair the two classes' years with `link_years`, seeded from
 `seed`. Liability buys no cover, so its net loss is its gross loss.
+
+After the link, unless `"inflation"` is in `without`, each row's property
+attritional and large losses and liability loss are multiplied by that year's
+`inflation_factors`; catastrophe losses and recoveries are not inflated. An
+unknown name in `without` throws an `ArgumentError`.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
-                   ntasks::Integer = Threads.nthreads())::Years
+                   ntasks::Integer = Threads.nthreads(),
+                   without::AbstractVector = String[])::Years
+  check_without(without)
   s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
   gross = s.attritional .+ s.large .+ s.catastrophe
   net = copy(gross)
@@ -701,7 +757,18 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
     l = Layer(num(a, "reinsurance.property.retention"), num(a, "reinsurance.property.limit"))
     net[:, 1] .-= recovery.(l, s.catastrophe[:, 1])
   end
-  link_years(Years(copy(s.classes), gross, net), link; seed = seed)
+  y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
+  if !("inflation" in without)
+    # Link first, then inflate: row i of both classes takes year i's factor.
+    # Catastrophe losses are not inflated, so the recoveries do not change.
+    f = inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
+    extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* (f .- 1)
+    y.gross[:, 1] .+= extra
+    y.net[:, 1] .+= extra
+    y.gross[:, 2] .*= f
+    y.net[:, 2] .*= f
+  end
+  y
 end
 
 """
@@ -802,25 +869,28 @@ function seed_range(centre::Real, values::AbstractVector{<:Real}; level::Real = 
 end
 
 """
-    simulation_range(a; years, seed, link = assumed_link(a), cover = true, batches = 10)
+    simulation_range(a; years, seed, link = assumed_link(a), cover = true, batches = 10,
+                     without = String[])
       -> (var995 = (low, high), tvar995 = (low, high))
 
 A 95% range for the 99.5% VaR and TVaR of the total net loss, from
 simulation error alone. Runs `run_model` `batches` times, at seeds `seed` to
-`seed + batches - 1`, each with the same `years`, `link` and `cover`, and
+`seed + batches - 1`, each with the same `years`, `link`, `cover` and `without`, and
 gives `seed_range` of each figure, centred on the run at `seed`. Like
 `run_model`, the result does not depend on the number of threads. It says
 nothing about parameter or model uncertainty.
 """
 function simulation_range(a::Assumptions; years::Integer, seed::Integer,
                           link::Link = assumed_link(a), cover::Bool = true,
-                          batches::Integer = 10)
+                          batches::Integer = 10, without::AbstractVector = String[])
   batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
+  check_without(without)
   p = 0.995
   vs = Float64[]
   ts = Float64[]
   for s in seed:(seed + batches - 1)
-    y = run_model(a; years = years, seed = s, link = link, cover = cover)
+    y = run_model(a; years = years, seed = s, link = link, cover = cover,
+                  without = without)
     total = vec(sum(y.net; dims = 2))
     push!(vs, value_at_risk(total, p))
     push!(ts, tail_value_at_risk(total, p))

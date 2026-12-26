@@ -70,8 +70,25 @@ then paired by re-ordering the liability years, never by simulating new ones
 (section 7.2). The link can be independent, Gaussian with a correlation `rho`,
 t with `rho` and degrees of freedom, comonotone (worst beside worst) or
 countermonotone (worst beside best). The assumptions choose a Gaussian link
-with `rho` 0.25. Each class keeps exactly its own losses, so only the total,
-and the split of capital between the classes, change with the link.
+with `rho` 0.25. Before inflation (below), each class keeps exactly its own
+losses, so only the total, and the split of capital between the classes,
+change with the link. With inflation on, a liability year that the link moves
+takes the factor of its new row.
+
+**Shared inflation.** There is one claims inflation surprise per simulated
+year (`inflation_factors`): a lognormal factor with mean 1 and coefficient of
+variation `economy.inflation.cv` (0.04, invented; the program in section 9.7 is
+the source). It multiplies property's attritional and large losses, and
+liability's losses, so a year of high inflation is bad for both classes
+together. It comes on top of the class spreads and the link, which do not
+change. Catastrophe losses are not inflated, so the reinsurance recoveries are
+the same with and without it. The classes are paired on their losses before
+inflation, and then year i's factor is applied to both classes in row i; the
+other order would give the two classes different years' inflation. Each (seed,
+year) has its own generator, so the results are the same on any number of
+threads, and a shorter run's factors are the start of a longer run's.
+`without = ["inflation"]` (`--without inflation`) switches it off and gives
+exactly the figures from before it was added.
 
 **VaR.** The 99.5% value at risk is the loss exceeded in one simulated year in
 200: the `ceil(n * 0.995)`-th smallest total net loss (section 2.2).
@@ -98,8 +115,8 @@ printed figures. The functions are `var_band`, `allocate_var` and
 **Simulation error.** A figure from simulated years is itself an estimate: a
 different seed gives a slightly different VaR or TVaR (section 8.4). So
 `scripts/run_model.jl` also prints a 95% range for the 99.5% VaR and TVaR,
-from 10 seeds: it repeats the whole run, with the same number of years, link
-and cover, at seeds `seed` to `seed + 9`. The range is the figure of the run at
+from 10 seeds: it repeats the whole run, with the same number of years, link,
+cover and `without` list, at seeds `seed` to `seed + 9`. The range is the figure of the run at
 `seed`, plus or minus the 97.5% point of the t distribution with 9 degrees of
 freedom times the standard deviation of the 10 runs' figures. It is not
 divided by the square root of 10, because it describes one run's figure, not
@@ -113,16 +130,18 @@ reduce.
 ```sh
 just run scripts/run_model.jl --years 100000 --seed 2026
 just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
+just run scripts/run_model.jl --without inflation
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
 ```
 
 `scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
 2026), `--link SPEC` (`independent`, `gaussian:RHO`, `t:RHO:DF`, `comonotone`
-or `countermonotone`; default from the assumptions), `--no-cover` and
-`--out DIR` (default `out`). It writes every simulated year, by class, gross
+or `countermonotone`; default from the assumptions), `--no-cover`,
+`--without LIST` (risks to leave out, names separated by commas; for now only
+`inflation`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by class, gross
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
-cover, Julia version, code version, image and the SHA-256 of the assumptions
+cover, without, Julia version, code version, image and the SHA-256 of the assumptions
 file, so that the run can be repeated. It prints net premium, the 99.5% VaR
 and TVaR, required capital on each, the co-TVaR allocated capital by class and the
 spread VaR allocated capital by class (`allocated_var995_property` and
@@ -132,7 +151,10 @@ spread VaR allocated capital by class (`allocated_var995_property` and
 takes about eleven times as long as a single run.
 
 `scripts/compare_links.jl` prints a CSV table of required capital and its
-split under each link. With `--table` it uses the twenty years of section 1.2
+split under each link. It runs the model with the shared inflation off, so that
+only the link changes between its rows, and its figures will therefore not
+match those of `scripts/run_model.jl`, which has inflation on unless given
+`--without inflation`. With `--table` it uses the twenty years of section 1.2
 at 90% (as given, countermonotone, the average of 20,000 independent pairings,
 and comonotone). Otherwise it runs the model once per link (countermonotone,
 independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%

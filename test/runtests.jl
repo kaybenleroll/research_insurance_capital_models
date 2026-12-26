@@ -599,3 +599,36 @@ end
   open(io -> TOML.print(io, t), q, "w")
   @test_throws ArgumentError load_assumptions(q)
 end
+
+@testset "reserve bootstrap against the formulas" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  r = load_reserves(a)
+  n = 40_000
+  for (name, t) in (("b", fixture("taylor_ashe_1983")), ("property", r.property), ("liability", r.liability))
+    res = sum(chain_ladder(t).reserves)
+    y = simulate_reserve(t; years = n, seed = 3, name = name)
+    @test size(y) == (n, size(t.paid, 1) - 1 + (t.tail > 1))
+    x = vec(sum(y; dims = 2)) .- res
+    u = simulate_ultimate(t; years = n, seed = 3, name = name) .- res
+    @test abs(sd(x) / merz_wuthrich_errors(t).total - 1) < 0.015
+    @test abs(sd(u) / mack_errors(t).total - 1) < 0.015
+    @test abs(m(x)) < 0.005 * res && abs(m(u)) < 0.005 * res
+    # On average next year's payments are the expected ones
+    @test abs(m(y[:, 1]) / CapitalModel.expected_payments(t)[1] - 1) < 0.01
+  end
+  t = r.liability
+  y = simulate_reserve(t; years = 300, seed = 4, name = "liability", ntasks = 1)
+  @test y == simulate_reserve(t; years = 300, seed = 4, name = "liability", ntasks = 7)
+  @test y[1:100, :] == simulate_reserve(t; years = 100, seed = 4, name = "liability")
+  @test y != simulate_reserve(t; years = 300, seed = 5, name = "liability")
+  @test y != simulate_reserve(t; years = 300, seed = 4, name = "property")
+  u = simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 1)
+  @test u == simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 7)
+  @test u[1:100] == simulate_ultimate(t; years = 100, seed = 4, name = "liability")
+  @test_throws ArgumentError simulate_reserve(t; years = -1, seed = 1, name = "x")
+  @test_throws ArgumentError simulate_ultimate(t; years = 10, seed = 1, name = "x", ntasks = 0)
+  s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
+  @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
+end

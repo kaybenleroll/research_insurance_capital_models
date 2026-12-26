@@ -4,7 +4,8 @@
 #                                          [--no-cover] [--without LIST] [--out DIR]
 #
 # Writes DIR/years.csv (every simulated year, by class, gross and net) and
-# DIR/run.toml (what is needed to repeat the run), and prints one `key value`
+# DIR/run.toml (what is needed to repeat the run, with the SHA-256 of the
+# assumptions and of the three reserve data files), and prints one `key value`
 # line per figure, ending with a 95% range for the 99.5% VaR and TVaR from
 # 10 seeds. Money is in GBP millions. See README.md.
 
@@ -19,7 +20,7 @@ usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPE
   --link SPEC  independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone
                (default: link.* in data/assumptions.toml)
   --no-cover   leave out the property catastrophe layer
-  --without LIST  risks to leave out, separated by commas: inflation
+  --without LIST  risks to leave out, separated by commas: inflation, reserve
   --out DIR    output directory (default out)"""
 
 function usage_error(msg)
@@ -89,6 +90,10 @@ function main(args)
     "image" => env("IMAGE"),
     "assumptions_sha256" => bytes2hex(sha256(read(path))),
   )
+  # The reserve data files, read by load_reserves.
+  for f in ("triangle_property", "triangle_liability", "claims_inflation")
+    meta[f * "_sha256"] = bytes2hex(sha256(read(joinpath(@__DIR__, "..", "data", f * ".csv"))))
+  end
   open(io -> TOML.print(io, meta; sorted = true), joinpath(o["out"], "run.toml"), "w")
   for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
     println(k, " ", CapitalModel.fixed(v, 3))

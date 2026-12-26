@@ -10,8 +10,9 @@ and the tests in `test/`.
 
 ## Status
 
-A first, small model of premium risk for an invented insurer with two classes
-of business, property and liability. Its purpose is to show how required
+A first, small model of premium risk on next year's business and reserve risk
+on old claims, for an invented insurer with two classes of business, property
+and liability. Its purpose is to show how required
 capital, and its split between the classes, change when only the link between
 the classes changes. The background research is in
 [docs/capital-models.md](docs/capital-models.md).
@@ -89,8 +90,23 @@ inflation, and then year i's factor is applied to both classes in row i; the
 other order would give the two classes different years' inflation. Each (seed,
 year) has its own generator, so the results are the same on any number of
 threads, and a shorter run's factors are the start of a longer run's.
-`without = ["inflation"]` (`--without inflation`) switches it off and gives
-exactly the figures from before it was added.
+The same surprise also reaches the reserves (see "Reserves in the model"
+below). `without = ["inflation"]` (`--without inflation`) switches it off,
+and the reserves are then not inflated either;
+`--without inflation,reserve` gives exactly the figures from before inflation
+was added.
+
+**Columns.** A run's results (`Years`, and `DIR/years.csv`) have one column per
+risk and class, each with a gross and a net loss. The columns are
+`property`, `liability`, `reserve_property` and `reserve_liability`, and later
+risks add their own. Every figure works
+on whatever columns are present, in any order. Required capital is on the
+total of all columns. The TVaR and VaR splits give each column a share,
+printed as `allocated_tvar995_<column>` and `allocated_var995_<column>`. The
+shares add up to required capital. Premiums go by column name, not position:
+only `property` and `liability` take premium (net 50 and 40), and every other
+column's premium is 0, so that column's share is its whole contribution to the
+tail.
 
 **VaR.** The 99.5% value at risk is the loss exceeded in one simulated year in
 200: the `ceil(n * 0.995)`-th smallest total net loss (section 2.2).
@@ -98,8 +114,8 @@ exactly the figures from before it was added.
 **TVaR and the split.** The 99.5% tail value at risk is the average of the
 worst 0.5% of total net losses. Required capital is the VaR or TVaR less the
 total net premium of 90. The split by class is co-TVaR: each class's average
-net loss in the years that make up the total's tail, less that class's net
-premium (section 4.3). The parts add up to the whole.
+net loss in the years that make up the total's tail, less that column's net
+premium (see "Columns"; section 4.3). The parts add up to the whole.
 
 **The split of the VaR.** The 99.5% VaR is split by class by spread VaR, as
 Lloyd's does (sections 7.4 and 8.4). Rank the years by total net loss, rank 1
@@ -133,6 +149,7 @@ reduce.
 just run scripts/run_model.jl --years 100000 --seed 2026
 just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
 just run scripts/run_model.jl --without inflation
+just run scripts/run_model.jl --without inflation,reserve
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
 just run scripts/reserve_risk.jl --years 100000 --seed 2026
@@ -141,23 +158,24 @@ just run scripts/reserve_risk.jl --years 100000 --seed 2026
 `scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
 2026), `--link SPEC` (`independent`, `gaussian:RHO`, `t:RHO:DF`, `comonotone`
 or `countermonotone`; default from the assumptions), `--no-cover`,
-`--without LIST` (risks to leave out, names separated by commas; for now only
-`inflation`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by class, gross
+`--without LIST` (risks to leave out, names separated by commas: `inflation` and
+`reserve`; an unknown name is an error) and `--out DIR` (default `out`). It writes every simulated year, by column, gross
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, without, Julia version, code version, image and the SHA-256 of the assumptions
-file, so that the run can be repeated. It prints net premium, the 99.5% VaR
-and TVaR, required capital on each, the co-TVaR allocated capital by class and the
-spread VaR allocated capital by class (`allocated_var995_property` and
-`allocated_var995_liability`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,
+file and of `data/triangle_property.csv`, `data/triangle_liability.csv` and
+`data/claims_inflation.csv`, so that the run can be repeated. It prints net premium, the 99.5% VaR
+and TVaR, required capital on each, the one co-TVaR allocated capital line and one
+spread VaR allocated capital line per column (`allocated_tvar995_<column>`,
+`allocated_var995_<column>`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,
 `tvar995_low` and `tvar995_high`, the 95% range of each figure from 10 seeds
 (see "Simulation error" above). The range takes ten whole runs, so the script
 takes about eleven times as long as a single run.
 
 `scripts/compare_links.jl` prints a CSV table of required capital and its
-split under each link. It runs the model with the shared inflation off, so that
+split under each link. It runs the model with the shared inflation and the reserves off, so that
 only the link changes between its rows, and its figures will therefore not
-match those of `scripts/run_model.jl`, which has inflation on unless given
-`--without inflation`. With `--table` it uses the twenty years of section 1.2
+match those of `scripts/run_model.jl`, which has both on unless given
+`--without inflation,reserve`. With `--table` it uses the twenty years of section 1.2
 at 90% (as given, countermonotone, the average of 20,000 independent pairings,
 and comonotone). Otherwise it runs the model once per link (countermonotone,
 independent, `gaussian:0.25`, `t:0.25:5` and comonotone) and reports the 90%
@@ -228,8 +246,7 @@ and 9.512, and their errors to ultimate 3.395 and 14.578. Taken as
 independent, the two give about 10 over one year and 15 to ultimate, the
 figures in section 6.4. That agreement is by construction: the triangles
 were drawn from a random generator and scaled to give those figures, so it is
-no evidence for them. Reserves are not yet part of the capital figures:
-`scripts/run_model.jl` still covers next year's business only.
+no evidence for them. The model uses them: see "Reserves in the model" below.
 
 **Simulating one year.** The formulas give a standard deviation only, and a
 99.5% figure needs a whole distribution. `simulate_reserve(t; years, seed,
@@ -275,23 +292,61 @@ reserve. With the defaults:
     together,one_year,99.995,9.974,9.996,0.031,27.310
     together,ultimate,99.995,14.968,15.001,0.039,41.869
 
+**Reserves in the model.** `run_model` adds two columns after the classes,
+`reserve_property` and `reserve_liability`: the one-year result on each
+class's reserves. The loss is the value of (next year's payments + the new
+estimate of the rest) less the opening reserve, which is the value of the
+expected payments, 30.000 and 69.995. The rows come from `simulate_reserve`,
+so without inflation each column's standard deviation is about the
+Merz-Wüthrich figure (3.000 and 9.512). Reserves are after reinsurance and
+there is no cover on old claims, so gross equals net.
+
+- *The link.* A bad year for a class goes with bad news on its own old claims:
+  a Gaussian rank link of 0.5 (`link.reserve_property.rho`,
+  `link.reserve_liability.rho`; section 3.2) between each class's reserve
+  result and that class's gross loss before inflation, catastrophe included
+  for property. That is a rank correlation of about 0.48. Each link has its
+  own random scores, and a row of payments moves as a whole.
+- *Inflation.* It reaches old claims. Expected inflation is 3% a year
+  (`economy.expected_inflation`). The year's surprise s hits every payment, and
+  half of it (`economy.inflation.carry_over`) carries on into each later year:
+  year t's payments are multiplied by (1 + s)(1 + s/2)(1 + s/4)… to t terms.
+  On the expected payments a 4% surprise adds 1.43 (property) and 4.27
+  (liability), or 1.20 and 2.80 with no carry-over.
+- *Discounting.* Reserves are discounted at a yield of 3% (`economy.yield`),
+  payments falling mid-year. The yield equals expected inflation, so the
+  opening value stays the sum of the payments at today's prices.
+  `value_payments(a, payments; surprise = 0.0)` is this valuation, exported.
+- *Order of work:* link, then inflate, then value.
+- Results are in start-of-year money: neither the expected return on assets
+  nor the unwinding of the discount is counted.
+- The capital figures take new business to its final cost, but old reserves
+  over one year only, the one-year view of section 6.4.
+- `--without reserve` (`without = ["reserve"]`) removes both columns and
+  leaves the other columns unchanged.
+
+With the defaults (100,000 years, seed 2026) the reserves raise VaR from 174.1
+to 190.6 and TVaR from 205.0 to 222.2, so required capital goes from 84.1 to
+100.6 on VaR and from 115.0 to 132.2 on TVaR. The own funds of 60
+(`own_funds`) are now well below required capital on both measures. The TVaR
+split is 55.3 property, 57.1 liability, 4.0 `reserve_property` and 15.8
+`reserve_liability`.
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
   and none has been fitted or tested against experience.
-- **Premium risk only in the capital figures.** Reserve risk is measured
-  (see "Reserve risk" above) but is not yet part of the capital figures, and
-  there is no market risk, credit risk (including reinsurer default) or
-  operational risk.
+- **Premium and reserve risk only.** There is no market risk, credit risk
+  (including reinsurer default) or operational risk.
 - **The chain ladder may be the wrong model.** The reserve figures describe
   variation around the chain ladder and assume that it is right (Appendix
   A.5).
 - **Only what the triangle has seen.** Causes that the triangle has never
   seen, such as a court ruling or a new kind of claim, are not covered, and
   neither is error in the tail factor.
-- **A one-year horizon in the capital figures.** `scripts/reserve_risk.jl`
-  also runs the reserves off to ultimate, but the capital figures use one
-  year only.
+- **Different horizons for new and old business.** The capital figures take
+  new business to its final cost, but old reserves over one year only.
+  `scripts/reserve_risk.jl` also runs the reserves off to ultimate.
 - **No independent validation.** Nobody other than the builders has checked
   the model (section 9.4).
 - **Not an SCR.** The figures are research results for an invented firm, not a

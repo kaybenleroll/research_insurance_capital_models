@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 26
+  @test length(a.entries) == 31
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -281,7 +281,7 @@ end
 
 @testset "run_model" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation"])
+  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve"])
   @test x isa Years
   @test x.classes == ["property", "liability"]
   @test size(x.gross) == size(x.net) == (3000, 2)
@@ -294,7 +294,7 @@ end
   s = simulate_losses(a; years = 3000, seed = 3)
   @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
   @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
-  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation"])
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve"])
   @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
   w = run_model(a; years = 3000, seed = 3, cover = false)
@@ -310,7 +310,7 @@ end
 
 @testset "write_years and the run summary" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  y = run_model(a; years = 500, seed = 1)
+  y = run_model(a; years = 500, seed = 1, without = ["reserve"])
   p = tempname()
   write_years(p, y)
   r = read_years(p)
@@ -631,4 +631,116 @@ end
   @test_throws ArgumentError simulate_ultimate(t; years = 10, seed = 1, name = "x", ntasks = 0)
   s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
   @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
+end
+
+@testset "any set of columns" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  # 200 years whose total net loss is the year's number, split 0.5, 0.2, 0.3:
+  # the VaR is 199 (spread over ranks 198 to 200) and the TVaR 200
+  names = ["property", "x", "liability"]
+  w = (1:200) .* [0.5 0.2 0.3]
+  c = CapitalModel.capital_summary(a, Years(names, w, w))
+  v = Dict(c)
+  @test v["premium_net"] ≈ 90
+  @test v["required_capital_var995"] ≈ 109 && v["required_capital_tvar995"] ≈ 110
+  @test [v["allocated_tvar995_" * k] for k in names] ≈ [50, 40, 20]
+  @test [v["allocated_var995_" * k] for k in names] ≈ [49.5, 39.8, 19.7]
+  # One split per column, in the columns' order, and the shares add up
+  @test filter(k -> startswith(k, "allocated_"), first.(c)) ==
+        vcat("allocated_tvar995_" .* names, "allocated_var995_" .* names)
+  for m in ("tvar995", "var995")
+    @test sum(v["allocated_$(m)_" * k] for k in names) ≈ v["required_capital_" * m]
+  end
+  # Premiums go by name, not position: another order gives the same figures
+  o = [3, 1, 2]
+  u = Dict(CapitalModel.capital_summary(a, Years(names[o], w[:, o], w[:, o])))
+  @test keys(u) == keys(v) && all(k -> u[k] ≈ v[k], keys(v))
+  @test CapitalModel.column_premiums(a, ["x", "liability", "property"]) ≈ [0, 40, 50]
+  @test CapitalModel.column_premiums(a, ["property", "x", "liability"]; cover = false) ≈ [55.4, 0, 40]
+  @test Dict(CapitalModel.capital_summary(a, Years(names, w, w); cover = false))["premium_net"] ≈ 95.4
+  # Four columns, none of them premium-bearing beyond the two classes
+  q = hcat(w, (1:200) .* 0.1)
+  k = Dict(CapitalModel.capital_summary(a, Years(vcat(names, "y"), q, q)))
+  @test sum(k["allocated_tvar995_" * c] for c in vcat(names, "y")) ≈ k["required_capital_tvar995"]
+  @test k["allocated_tvar995_y"] ≈ 20 && k["allocated_var995_y"] ≈ 19.9
+  @test_throws ArgumentError CapitalModel.capital_summary(a, Years(["property", "property"], w[:, 1:2], w[:, 1:2]))
+end
+
+@testset "reserve risk in the model" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  with(kv...) = (b = deepcopy(a); foreach(p -> (b.entries[p[1]]["value"] = p[2]), kv); b)
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  cor(x, z) = m((x .- m(x)) .* (z .- m(z))) / (sd(x) * sd(z))
+  rk(x) = Float64.(invperm(sortperm(x)))
+  @test [a["link.reserve_property.rho"], a["link.reserve_liability.rho"], a["economy.expected_inflation"],
+         a["economy.yield"], a["economy.inflation.carry_over"]] == [0.5, 0.5, 0.03, 0.03, 0.5]
+  r = load_reserves(a)
+  P = CapitalModel.expected_payments(r.property)
+  L = CapitalModel.expected_payments(r.liability)
+  R = [sum(chain_ladder(r.property).reserves), sum(chain_ladder(r.liability).reserves)]
+  # The yield equals expected inflation, so the value is the sum of the payments
+  @test value_payments(a, P) ≈ sum(P) && value_payments(a, L) ≈ sum(L)
+  @test value_payments(a, Float64[]) == 0
+  # Year t's payment is multiplied by (1 + s)(1 + s/2)(1 + s/4)... to t terms
+  @test value_payments(a, [1.0, 1.0]; surprise = 0.04) ≈ 1.04 + 1.04 * 1.02
+  @test value_payments(a, [0.0, 0.0, 1.0]; surprise = -0.04) ≈ 0.96 * 0.98 * 0.99
+  z = with("economy.inflation.carry_over" => 0.0)
+  @test value_payments(z, [1.0, 2.0, 3.0]; surprise = 0.04) ≈ 6 * 1.04
+  add(b, p) = value_payments(b, p; surprise = 0.04) - value_payments(b, p)
+  @test round.([add(z, P), add(z, L), add(a, P), add(a, L)]; digits = 2) == [1.20, 2.80, 1.43, 4.27]
+  # Discounted from mid-year: a yield above expected inflation lowers the value
+  b = with("economy.yield" => 0.05)
+  @test value_payments(b, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
+  @test value_payments(b, L) < sum(L) - 1
+  @test_throws ArgumentError value_payments(a, P; surprise = -1)
+  # Two more columns, after the classes; no cover on old claims
+  n = 4000
+  on = run_model(a; years = n, seed = 2)
+  @test on.classes == ["property", "liability", "reserve_property", "reserve_liability"]
+  @test on.gross[:, 3:4] == on.net[:, 3:4]
+  # Switched off, the other columns are exactly as before; and a risk switched off has no column
+  off = run_model(a; years = n, seed = 2, without = ["reserve"])
+  @test off.classes == ["property", "liability"]
+  @test on.gross[:, 1:2] == off.gross && on.net[:, 1:2] == off.net
+  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  # Without inflation, each column is the bootstrap's one-year loss, linked
+  W = ["inflation"]
+  base = run_model(a; years = n, seed = 2, without = W)
+  y0 = run_model(with("link.reserve_property.rho" => 0.0, "link.reserve_liability.rho" => 0.0);
+                 years = n, seed = 2, without = W, link = Comonotone())
+  y1 = run_model(with("link.reserve_property.rho" => 1.0, "link.reserve_liability.rho" => 1.0);
+                 years = n, seed = 2, without = W)
+  for (j, name, t) in ((3, "property", r.property), (4, "liability", r.liability))
+    x = base.net[:, j]
+    sim = vec(sum(simulate_reserve(t; years = n, seed = 2, name = name); dims = 2)) .- R[j - 2]
+    @test isapprox(sort(x), sort(sim); atol = 1e-9)
+    s = merz_wuthrich_errors(t).total
+    @test abs(sd(x) / s - 1) < 0.06 && abs(m(x)) < 0.1 * s
+    # The link moves whole rows: the same values at any link
+    @test sort(y0.net[:, j]) == sort(x) && sort(y1.net[:, j]) == sort(x)
+    # A rank link of 0.5 with the class's own gross loss, of 1 the same ranks, of 0 none
+    @test abs(cor(rk(x), rk(base.gross[:, j - 2])) - 0.483) < 0.06
+    @test rk(y1.net[:, j]) == rk(y1.gross[:, j - 2])
+    @test all(k -> abs(cor(rk(y0.net[:, j]), rk(y0.gross[:, k]))) < 0.06, 1:2)
+  end
+  @test abs(cor(rk(y0.net[:, 3]), rk(y0.net[:, 4]))) < 0.06
+  # Link, then inflate, then value: with no carry-over the surprise scales the whole value
+  f = inflation_factors(a; years = n, seed = 2)
+  z0 = run_model(z; years = n, seed = 2)
+  z1 = run_model(z; years = n, seed = 2, without = W)
+  for j in 3:4
+    @test isapprox(z0.net[:, j] .+ R[j - 2], f .* (z1.net[:, j] .+ R[j - 2]); atol = 1e-9)
+    # The carry-over adds to a positive surprise and takes from a negative one
+    @test m((on.net[:, j] .- z0.net[:, j]) .* (f .- 1) .>= 0) > 0.98
+  end
+  # The reserve columns take no premium, and every column's share adds up
+  v = Dict(CapitalModel.capital_summary(a, on))
+  @test v["premium_net"] ≈ 90
+  for k in ("tvar995", "var995")
+    @test sum(v["allocated_$(k)_" * c] for c in on.classes) ≈ v["required_capital_" * k]
+  end
+  # The names that without takes
+  @test CapitalModel.check_without(["inflation", "reserve"]) === nothing
+  @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["reserves"])
 end

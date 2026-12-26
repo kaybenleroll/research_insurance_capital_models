@@ -334,6 +334,36 @@ disproof = "Year-on-year changes in the yields of the insurer's bonds, beyond th
 invented = true
 
 [[assumption]]
+id = "credit.default_probability"
+value = 0.01
+unit = "probability per year"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: the one reinsurer fails in 1% of years, unless the year's catastrophe exhausts the cover."
+alternatives = ["0.002, the default rate of a strongly rated reinsurer", "0.02, for a weaker one"]
+disproof = "A rating agency's one-year default rate for the reinsurer's rating well away from 1%."
+invented = true
+
+[[assumption]]
+id = "credit.default_probability_stressed"
+value = 0.05
+unit = "probability per year"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: a windstorm that exhausts the cover (a catastrophe loss of 70 or more, retention plus limit) has hit the reinsurer's other clients too, so it fails in 5% of such years."
+alternatives = ["0.01, the same as in other years, as if the reinsurer's health had nothing to do with the storm", "0.10, for a reinsurer concentrated in the same region"]
+disproof = "Reinsurer failures after market-wide catastrophes much rarer or commoner than one in twenty."
+invented = true
+
+[[assumption]]
+id = "credit.loss_given_default"
+value = 0.5
+unit = "ratio (part of the recovery never collected)"
+owner = "Head of reinsurance (invented role)"
+reason = "Section 6.6: in a year in which the reinsurer fails, half of that year's recovery is lost. Lloyd's expects at least 50%."
+alternatives = ["0.65, a heavier loss", "1, nothing collected"]
+disproof = "Recoveries from failed reinsurers settling well away from half of what they owed."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

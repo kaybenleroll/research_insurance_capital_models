@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 35
+  @test length(a.entries) == 38
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -281,7 +281,7 @@ end
 
 @testset "run_model" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market"])
+  x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market", "default"])
   @test x isa Years
   @test x.classes == ["property", "liability"]
   @test size(x.gross) == size(x.net) == (3000, 2)
@@ -294,7 +294,7 @@ end
   s = simulate_losses(a; years = 3000, seed = 3)
   @test x.gross[:, 1] == s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
   @test isapprox(x.gross[:, 1] .- x.net[:, 1], recovery.(Layer(30, 40), s.catastrophe[:, 1]); atol = 1e-9)
-  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve", "market"])
+  z = run_model(a; years = 3000, seed = 3, link = Comonotone(), without = ["inflation", "reserve", "market", "default"])
   @test sort(z.net[:, 2]) == sort(x.net[:, 2]) && z.net[:, 1] == x.net[:, 1]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
   w = run_model(a; years = 3000, seed = 3, cover = false)
@@ -310,7 +310,7 @@ end
 
 @testset "write_years and the run summary" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market"])
+  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market", "default"])
   p = tempname()
   write_years(p, y)
   r = read_years(p)
@@ -815,4 +815,59 @@ end
   p = run_model(a; years = 300, seed = 2, ntasks = 1)
   @test p.net == run_model(a; years = 300, seed = 2, ntasks = 7).net
   @test CapitalModel.check_without(["inflation", "reserve", "market"]) === nothing
+end
+
+@testset "reinsurer default" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  with(kv...) = (b = deepcopy(a); foreach(p -> (b.entries[p[1]]["value"] = p[2]), kv); b)
+  m(x) = sum(x) / length(x)
+  @test [a["credit.default_probability"], a["credit.default_probability_stressed"],
+         a["credit.loss_given_default"]] == [0.01, 0.05, 0.5]
+  fail(p, s) = with("credit.default_probability" => p, "credit.default_probability_stressed" => s)
+  dl(b, cat, rec) = CapitalModel.default_losses(b, cat, rec; seed = 1)
+  # Recoveries of 40 and 28 with a failure cost 20 and 14; without one, 0
+  @test dl(fail(1.0, 1.0), [82.0, 58.0, 20.0], [40.0, 28.0, 0.0]) == [20, 14, 0]
+  @test dl(fail(0.0, 0.0), [82.0, 58.0], [40.0, 28.0]) == [0, 0]
+  # The stressed probability applies at a catastrophe loss of 70, and not at 69
+  @test dl(fail(0.0, 1.0), [70.0, 69.0], [40.0, 39.0]) == [20, 0]
+  @test dl(fail(1.0, 0.0), [70.0, 69.0], [40.0, 39.0]) == [0, 19.5]
+  @test_throws ArgumentError dl(a, [70.0], [40.0, 1.0])
+  # Each year fails on its own draw, however the work is split
+  n = 20_000
+  cat = 100 .* rand(Xoshiro(3), n)
+  rec = recovery.(Layer(30, 40), cat)
+  x = CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 1)
+  @test x == CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 7)
+  h = CapitalModel.default_losses(fail(0.3, 0.3), cat, rec; seed = 4)[rec .> 0]
+  @test abs(m(h .> 0) - 0.3) < 0.03
+  # In the model: gross 0, net the lost half of the year's recovery
+  s = simulate_losses(a; years = 4000, seed = 2)
+  r = recovery.(Layer(30, 40), s.catastrophe[:, 1])
+  y = run_model(fail(1.0, 1.0); years = 4000, seed = 2)
+  j = findfirst(==("default"), y.classes)
+  @test j !== nothing && all(==(0), y.gross[:, j])
+  @test y.net[:, j] ≈ r ./ 2
+  # With --no-cover the column is zero
+  @test all(==(0), run_model(fail(1.0, 1.0); years = 4000, seed = 2, cover = false).net[:, j])
+  # Switched off: no column, and the others unchanged; not moved by the link or inflation
+  on = run_model(a; years = 4000, seed = 2)
+  off = run_model(a; years = 4000, seed = 2, without = ["default"])
+  @test off.classes == filter(!=("default"), on.classes)
+  for (k, c) in enumerate(off.classes)
+    i = findfirst(==(c), on.classes)
+    @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+  end
+  col(z) = z.net[:, findfirst(==("default"), z.classes)]
+  for w in (["inflation"], ["inflation", "reserve", "market"])
+    @test col(run_model(a; years = 4000, seed = 2, without = w)) == col(on)
+  end
+  @test col(run_model(a; years = 4000, seed = 2, link = Comonotone())) == col(on)
+  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  # The probabilities must lie between 0 and 1
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  t = TOML.parsefile(path)
+  only(filter(e -> e["id"] == "credit.default_probability", t["assumption"]))["value"] = 1.5
+  q = tempname()
+  open(io -> TOML.print(io, t), q, "w")
+  @test_throws ArgumentError load_assumptions(q)
 end

@@ -233,9 +233,10 @@ end
 
 # The model's one reinsurance contract covers property only, and applies to the
 # year's total catastrophe loss, not to each event. There is no reinstatement
-# premium, and the reinsurer is assumed always to pay: there is no reinsurer
-# default. The property columns of data/twenty_years.csv already hold the
-# result: gross less net is the recovery in years 19 and 20.
+# premium. The reinsurer may fail (`default_losses`, the `default` column of
+# `run_model`); `recovery` is what it owes either way. The property columns of
+# data/twenty_years.csv already hold the result: gross less net is the
+# recovery in years 19 and 20.
 """
     Layer(retention, limit)
 
@@ -447,6 +448,8 @@ const ASSUMPTION_IDS = [
   "link.reserve_property.rho", "link.reserve_liability.rho",
   "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
   "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
+  "credit.default_probability", "credit.default_probability_stressed",
+  "credit.loss_given_default",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -512,6 +515,10 @@ function load_assumptions(path::AbstractString)::Assumptions
     elseif id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
       (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
         throw(ArgumentError("$path: $id must be a number between -1 and 1, got $v"))
+    elseif id in ("credit.default_probability", "credit.default_probability_stressed",
+                  "credit.loss_given_default")
+      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
+        throw(ArgumentError("$path: $id must be a number between 0 and 1, got $v"))
     elseif id == "economy.inflation.carry_over"
       (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
         throw(ArgumentError("$path: economy.inflation.carry_over must be a number between 0 and 1, got $v"))
@@ -678,7 +685,7 @@ end
 include("Reserving.jl")
 
 # The risks that `without` can switch off.
-const RISKS = ["inflation", "reserve", "market"]
+const RISKS = ["inflation", "reserve", "market", "default"]
 
 # Throw an ArgumentError unless every name in `without` is one of RISKS.
 function check_without(without)
@@ -804,6 +811,51 @@ The loss on the bonds when the yield rises by `dy` points: `market.assets`
 times `market.duration` per cent per point. A rise is a loss (positive).
 """
 bond_loss(a::Assumptions, dy::Real) = num(a, "market.assets") * num(a, "market.duration") / 100 * dy
+
+# ---------------------------------------------------------------------------
+# Reinsurer default (docs/capital-models.md section 6.6)
+# ---------------------------------------------------------------------------
+
+# The generator for one (seed, simulated year) of the reinsurer's failure.
+default_rng(seed, year) =
+  keyed_rng("CapitalModel.reinsurer_default seed=$(seed) year=$(year)")
+
+"""
+    default_losses(a, catastrophe, recoveries; seed, ntasks = Threads.nthreads()) -> Vector{Float64}
+
+The part of each year's recovery that is never collected. There is one
+reinsurer. It fails in year i with probability `credit.default_probability`,
+or `credit.default_probability_stressed` if `catastrophe[i]` is at least the
+point at which the cover is exhausted (`reinsurance.property.retention` plus
+`reinsurance.property.limit`, 70). In a year in which it fails,
+`credit.loss_given_default` of that year's recovery `recoveries[i]` is lost;
+otherwise nothing is. Recoveries on past storms are taken as collected. Each
+(seed, simulated year) has its own generator, drawn whatever the recovery, so
+the failures do not depend on the link, on inflation or on `ntasks`.
+"""
+function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
+                        recoveries::AbstractVector{<:Real}; seed::Integer,
+                        ntasks::Integer = Threads.nthreads())::Vector{Float64}
+  n = length(catastrophe)
+  length(recoveries) == n ||
+    throw(ArgumentError("need one recovery per year ($n), got $(length(recoveries))"))
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  p = num(a, "credit.default_probability")
+  ps = num(a, "credit.default_probability_stressed")
+  lgd = num(a, "credit.loss_given_default")
+  exhausted = num(a, "reinsurance.property.retention") + num(a, "reinsurance.property.limit")
+  out = zeros(n)
+  function fill_rows!(rows)
+    for i in rows
+      failed = rand(default_rng(seed, i)) < (catastrophe[i] >= exhausted ? ps : p)
+      out[i] = failed ? lgd * recoveries[i] : 0.0
+    end
+  end
+  bounds = [div(n * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  out
+end
 
 # The generator of the link between one class's new business and its reserves.
 reserve_link_rng(seed, class) =
@@ -962,10 +1014,14 @@ Unless `"market"` is in `without`, the yield moves each year by
 in the value of both classes' linked reserve rows when the yield moves, at the
 year's surprise, so negative when yields rise. Both have gross equal to net.
 
-`without` takes `"inflation"`, `"reserve"` and `"market"`, and a risk that is
-switched off has no column. The columns are, in order: `property`,
+Unless `"default"` is in `without`, `default` follows: the part of the year's
+property recovery that the reinsurer never pays (`default_losses`). Its gross
+loss is 0. Without the cover there is no recovery, so it is 0 too.
+
+`without` takes `"inflation"`, `"reserve"`, `"market"` and `"default"`, and a
+risk that is switched off has no column. The columns are, in order: `property`,
 `liability`, `reserve_property`, `reserve_liability`, `market_assets`,
-`market_reserves`, each present only if its risks are on.
+`market_reserves`, `default`, each present only if its risks are on.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
@@ -975,9 +1031,12 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
   gross = s.attritional .+ s.large .+ s.catastrophe
   net = copy(gross)
+  # Each year's recovery; property's rows are never moved by the link.
+  rec = zeros(years)
   if cover
     l = Layer(num(a, "reinsurance.property.retention"), num(a, "reinsurance.property.limit"))
-    net[:, 1] .-= recovery.(l, s.catastrophe[:, 1])
+    rec = recovery.(l, s.catastrophe[:, 1])
+    net[:, 1] .-= rec
   end
   y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
   f = "inflation" in without ? nothing : inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
@@ -1010,6 +1069,11 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
     b = [bond_loss(a, d) for d in dy]
     add!("market_assets", b, b)
     moved === nothing || add!("market_reserves", moved, moved)
+  end
+  if !("default" in without)
+    # Gross loss 0, net loss the part of the recovery never collected.
+    add!("default", zeros(years),
+         default_losses(a, s.catastrophe[:, 1], rec; seed = seed, ntasks = ntasks))
   end
   isempty(gcols) && return y
   Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))

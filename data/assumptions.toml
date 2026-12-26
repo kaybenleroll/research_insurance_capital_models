@@ -234,6 +234,16 @@ disproof = "Year-on-year claims inflation, beyond what was expected, that varies
 invented = true
 
 [[assumption]]
+id = "reserve.liability.tail_factor"
+value = 1.01
+unit = "ratio (ultimate over the amount paid after ten years)"
+owner = "Reserving actuary (invented role)"
+reason = "Liability claims are still being paid after the ten years of its triangle; the last factor seen is 1.014, so a further 1% is a judgement. Property runs off within its six years and has no tail."
+alternatives = ["1, no tail, which assumes nothing is paid after ten years", "1.02, a heavier tail"]
+disproof = "Liability origin years older than ten years still paying more, or less, than 1% of their amount at ten years."
+invented = true
+
+[[assumption]]
 id = "plan.property.loss_ratio"
 value = 0.85
 unit = "ratio (gross loss over gross premium)"

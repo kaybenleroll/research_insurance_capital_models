@@ -206,7 +206,7 @@ end
   path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
   a = load_assumptions(path)
   @test a isa Assumptions
-  @test length(a.entries) == 25
+  @test length(a.entries) == 26
   @test a["own_funds"] == 60
   @test a["link.type"] == "gaussian"
   @test all(e -> e["invented"] === true, values(a.entries))
@@ -456,4 +456,179 @@ end
   v = [value_at_risk(x, 0.995) for x in ts]
   @test r.var995 == seed_range(v[1], v)
   @test r != simulation_range(a; years = 1000, seed = 4, batches = 3)
+end
+
+tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in eachindex(r)]
+# The published triangles live in test/fixtures. If that directory is absent
+# (a copy of the tests without it), the same text is written to a temporary
+# directory so that the testset still runs.
+const FIXTURE_TEXT = Dict(
+  "merz_wuthrich_2008" => """
+# Merz and Wuthrich (2008), "Modelling the Claims Development Result for Solvency Purposes", CAS E-Forum, Fall 2008, Tables 2 to 4.
+origin_year,paid_1,paid_2,paid_3,paid_4,paid_5,paid_6,paid_7,paid_8,paid_9
+0,2202584,3210449,3468122,3545070,3621627,3644636,3669012,3674511,3678633
+1,2350650,3553023,3783846,3840067,3865187,3878744,3898281,3902425,
+2,2321885,3424190,3700876,3798198,3854755,3878993,3898825,,
+3,2171487,3165274,3395841,3466453,3515703,3548422,,,
+4,2140328,3157079,3399262,3500520,3585812,,,,
+5,2290664,3338197,3550332,3641036,,,,,
+6,2148216,3219775,3428335,,,,,,
+7,2143728,3158581,,,,,,,
+8,2144738,,,,,,,,
+""",
+  "taylor_ashe_1983" => """
+# Taylor and Ashe (1983), as printed in England, Verrall and Wuthrich (2019), "On the Lifetime and One-Year Views of Reserve Risk", Tables 1 and 2.
+origin_year,paid_1,paid_2,paid_3,paid_4,paid_5,paid_6,paid_7,paid_8,paid_9,paid_10
+1,357848,1124788,1735330,2218270,2745596,3319994,3466336,3606286,3833515,3901463
+2,352118,1236139,2170033,3353322,3799067,4120063,4647867,4914039,5339085,
+3,290507,1292306,2218525,3235179,3985995,4132918,4628910,4909315,,
+4,310608,1418858,2195047,3757447,4029929,4381982,4588268,,,
+5,443160,1136350,2128333,2897821,3402672,3873311,,,,
+6,396132,1333217,2180715,2985752,3691712,,,,,
+7,440832,1288463,2419861,3483130,,,,,,
+8,359480,1421128,2864498,,,,,,,
+9,376686,1363294,,,,,,,,
+10,344014,,,,,,,,,
+""")
+function fixture(f)
+  p = joinpath(@__DIR__, "fixtures", f * ".csv")
+  if !isfile(p)
+    p = joinpath(mktempdir(), f * ".csv")
+    write(p, FIXTURE_TEXT[f])
+  end
+  read_triangle(p)
+end
+
+@testset "chain ladder on published triangles" begin
+  near(x, z, d) = length(x) == length(z) && all(abs.(collect(x) .- collect(z)) .<= d)
+  # Merz and Wuthrich (2008), Tables 2 to 4
+  t = fixture("merz_wuthrich_2008")
+  @test size(t.paid) == (9, 9) && t.tail == 1.0
+  @test t.paid[1, :] == [2202584, 3210449, 3468122, 3545070, 3621627, 3644636, 3669012, 3674511, 3678633]
+  @test t.paid[9, 1] == 2144738 && isnan(t.paid[9, 2])
+  r = chain_ladder(t).reserves
+  e = merz_wuthrich_errors(t)
+  u = mack_errors(t)
+  @test r[1] == 0
+  @test near(r[2:end], [4378, 9348, 28392, 51444, 111811, 187084, 411864, 1433505], 2.5)
+  @test near(e.by_year[2:end], [567, 1488, 3923, 9723, 28443, 20954, 28119, 53320], 2.5)
+  @test near(u.by_year[2:end], [567, 1566, 4157, 10536, 30319, 35967, 45090, 69552], 2.5)
+  @test near([sum(r), e.total, u.total], [2237826, 81080, 108401], 1)
+  # The paper's actual next diagonal
+  g = one_year_result(t, [3678633, 3906738, 3902130, 3564470, 3624784, 3679909, 3511860, 3376375, 3218196])
+  @test near(-g.loss, [0, 65, 1698, 4347, -15050, 18360, -2767, 10731, -57458], 1.5)
+  @test abs(sum(g.loss) - 40075) <= 1
+  # Taylor and Ashe (1983), as printed by England, Verrall and Wuthrich (2019)
+  t = fixture("taylor_ashe_1983")
+  r = chain_ladder(t).reserves
+  e = merz_wuthrich_errors(t)
+  u = mack_errors(t)
+  @test near(r[2:end], [94634, 469511, 709638, 984889, 1419459, 2177641, 3920301, 4278972, 4625811], 1)
+  @test near(e.by_year[2:end], [75535, 105309, 79846, 235115, 318427, 361089, 629681, 588662, 1029925], 1)
+  @test near(u.by_year[2:end], [75535, 121699, 133549, 261406, 411010, 558317, 875328, 971258, 1363155], 1)
+  @test near([sum(r), e.total, u.total], [18680856, 1778968, 2447095], 1)
+  # Section 6.4's three-year triangle
+  s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
+  @test chain_ladder(s).factors ≈ [1.5, 1.2]
+  @test near(chain_ladder(s).reserves, [0, 18, 44.8], 1e-9)
+  @test near(one_year_result(s, [90, 108, 96]).loss, [0, 0, 14.4], 1e-9)
+  @test near(one_year_result(s, [90, 108, 84]).loss, [0, 0, 0], 1e-9)
+  @test_throws ArgumentError mack_errors(s)
+  @test_throws ArgumentError merz_wuthrich_errors(s)
+  @test_throws ArgumentError one_year_result(s, [90, 108])
+  # A tail: the oldest year's reserve, and its error, which is all process
+  w = Triangle(t.paid; tail = 1.01)
+  @test chain_ladder(w).reserves[1] ≈ 0.01 * t.paid[1, 10]
+  @test chain_ladder(w).reserves[2:end] ≈ 1.01 .* r[2:end] .+ 0.01 .* [t.paid[i, 11 - i] for i in 2:10]
+  @test merz_wuthrich_errors(w).by_year[1] ≈ mack_errors(w).by_year[1] > 0
+  @test mack_errors(w).total > u.total && merz_wuthrich_errors(w).total > e.total
+  # Badly formed triangles are refused
+  @test_throws ArgumentError Triangle(ones(3, 2))
+  @test_throws ArgumentError Triangle(ones(3, 3))
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [56]]); tail = 0.99)
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, NaN], [56]]))
+  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [-56]]))
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, "# a source\norigin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90,\n# a note\n3,56,,\n")
+    @test isequal(read_triangle(p).paid, s.paid)
+    @test read_triangle(p; tail = 1.05).tail == 1.05
+    write(p, "origin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90\n3,56,,\n")
+    @test_throws ArgumentError read_triangle(p)
+  end
+end
+
+@testset "our reserving triangles" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  near(x, z, d) = length(x) == length(z) && all(abs.(collect(x) .- collect(z)) .<= d)
+  @test a["reserve.liability.tail_factor"] == 1.01
+  r = load_reserves(a)
+  @test keys(r) == (:property, :liability)
+  @test r.property isa Triangle && r.liability isa Triangle
+  @test r.property.tail == 1.0 && r.liability.tail == 1.01
+  @test size(r.property.paid) == (6, 6) && size(r.liability.paid) == (10, 10)
+  for (t, res, one, ult) in ((r.property, 30.000, 3.000, 3.395), (r.liability, 69.995, 9.512, 14.578))
+    @test near([sum(chain_ladder(t).reserves), merz_wuthrich_errors(t).total, mack_errors(t).total],
+               [res, one, ult], 0.002)
+  end
+  # Restated: the oldest first payment carries five later years and half its own
+  rate = Dict(1 => 0.020, 2 => 0.025, 3 => 0.020, 4 => 0.030, 5 => 0.025,
+              6 => 0.030, 7 => 0.060, 8 => 0.080, 9 => 0.050, 10 => 0.035)
+  later(c) = prod(1 + rate[d] for d in (c + 1):10; init = 1.0)
+  @test r.property.paid[1, 1] ≈ 13.79 * sqrt(1.025) * later(5)
+  @test r.liability.paid[1, 1] ≈ 2.63 * sqrt(1.02) * later(1)
+  @test r.liability.paid[10, 1] ≈ 5.72 * sqrt(1.035)
+  @test r.property.paid[1, 2] ≈ r.property.paid[1, 1] + (24.76 - 13.79) * sqrt(1.03) * later(6)
+  @test near([r.property.paid[1, 1], r.liability.paid[1, 1], r.liability.paid[10, 1]], [17.8902, 3.7570, 5.8192], 0.001)
+  # As paid, the liability one-year error is 13.2% of the reserve; restated, 13.6%
+  p = read_triangle(joinpath(@__DIR__, "..", "data", "triangle_liability.csv"); tail = 1.01)
+  @test round(merz_wuthrich_errors(p).total / sum(chain_ladder(p).reserves); digits = 3) == 0.132
+  @test round(merz_wuthrich_errors(r.liability).total / sum(chain_ladder(r.liability).reserves); digits = 3) == 0.136
+  # The reserves add up to the expected payments by future year
+  @test round.(CapitalModel.expected_payments(r.property); digits = 2) == [20.81, 6.01, 2.71, 0.37, 0.10]
+  @test sum(CapitalModel.expected_payments(r.liability)) ≈ sum(chain_ladder(r.liability).reserves)
+  # Every calendar year the triangle needs must have a rate
+  @test_throws ArgumentError CapitalModel.restate(r.property, Dict(y => 0.02 for y in 6:10))
+  @test CapitalModel.restate(read_triangle(joinpath(@__DIR__, "..", "data", "triangle_property.csv")),
+                             Dict(y => 0.0 for y in 5:10)).paid[1, 1] ≈ 13.79
+  # A tail factor below 1 is refused
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  t = TOML.parsefile(path)
+  only(filter(x -> x["id"] == "reserve.liability.tail_factor", t["assumption"]))["value"] = 0.99
+  q = tempname()
+  open(io -> TOML.print(io, t), q, "w")
+  @test_throws ArgumentError load_assumptions(q)
+end
+
+@testset "reserve bootstrap against the formulas" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  r = load_reserves(a)
+  n = 40_000
+  for (name, t) in (("b", fixture("taylor_ashe_1983")), ("property", r.property), ("liability", r.liability))
+    res = sum(chain_ladder(t).reserves)
+    y = simulate_reserve(t; years = n, seed = 3, name = name)
+    @test size(y) == (n, size(t.paid, 1) - 1 + (t.tail > 1))
+    x = vec(sum(y; dims = 2)) .- res
+    u = simulate_ultimate(t; years = n, seed = 3, name = name) .- res
+    @test abs(sd(x) / merz_wuthrich_errors(t).total - 1) < 0.015
+    @test abs(sd(u) / mack_errors(t).total - 1) < 0.015
+    @test abs(m(x)) < 0.005 * res && abs(m(u)) < 0.005 * res
+    # On average next year's payments are the expected ones
+    @test abs(m(y[:, 1]) / CapitalModel.expected_payments(t)[1] - 1) < 0.01
+  end
+  t = r.liability
+  y = simulate_reserve(t; years = 300, seed = 4, name = "liability", ntasks = 1)
+  @test y == simulate_reserve(t; years = 300, seed = 4, name = "liability", ntasks = 7)
+  @test y[1:100, :] == simulate_reserve(t; years = 100, seed = 4, name = "liability")
+  @test y != simulate_reserve(t; years = 300, seed = 5, name = "liability")
+  @test y != simulate_reserve(t; years = 300, seed = 4, name = "property")
+  u = simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 1)
+  @test u == simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 7)
+  @test u[1:100] == simulate_ultimate(t; years = 100, seed = 4, name = "liability")
+  @test_throws ArgumentError simulate_reserve(t; years = -1, seed = 1, name = "x")
+  @test_throws ArgumentError simulate_ultimate(t; years = 10, seed = 1, name = "x", ntasks = 0)
+  s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
+  @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
 end

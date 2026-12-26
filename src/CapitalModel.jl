@@ -7,7 +7,9 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   link_scores, link_years,
   Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
   run_model, write_years, inflation_factors,
-  seed_range, simulation_range
+  seed_range, simulation_range,
+  Triangle, read_triangle, chain_ladder, mack_errors, merz_wuthrich_errors,
+  one_year_result, load_reserves, simulate_reserve, simulate_ultimate
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256
@@ -427,6 +429,7 @@ const ASSUMPTION_IDS = [
   "loss.liability.large.severity_cv",
   "link.type", "link.rho", "link.degrees_of_freedom",
   "economy.inflation.cv",
+  "reserve.liability.tail_factor",
   "plan.property.loss_ratio", "plan.liability.loss_ratio",
 ]
 
@@ -492,6 +495,9 @@ function load_assumptions(path::AbstractString)::Assumptions
     elseif id == "link.rho"
       (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
         throw(ArgumentError("$path: link.rho must be a number between -1 and 1, got $v"))
+    elseif id == "reserve.liability.tail_factor"
+      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 1) ||
+        throw(ArgumentError("$path: reserve.liability.tail_factor must be a finite number of at least 1, got $v"))
     elseif id == "link.degrees_of_freedom"
       (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0.1) ||
         throw(ArgumentError("$path: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"))
@@ -648,6 +654,8 @@ function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
   foreach(wait, tasks)
   f
 end
+
+include("Reserving.jl")
 
 # The risks that `without` can switch off.
 const RISKS = ["inflation"]

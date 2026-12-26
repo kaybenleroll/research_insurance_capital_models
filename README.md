@@ -41,7 +41,9 @@ All money is in GBP millions. The section numbers refer to
 [docs/capital-models.md](docs/capital-models.md).
 
 **The assumptions file.** Every input lives in `data/assumptions.toml`, one
-`[[assumption]]` table per value, never in the code (section 11.3). Each entry
+`[[assumption]]` table per value, never in the code (section 11.3), except the
+claims triangles and past claims inflation, which are data files of their own
+(see "Reserve risk" below). Each entry
 has an `id`, its `value` and `unit`, an `owner`, the `reason` for it, the
 `alternatives` considered, what would show it to be wrong (`disproof`) and
 whether it is `invented`. Every value here is invented. The plan's loss ratios
@@ -133,6 +135,7 @@ just run scripts/run_model.jl --link t:0.25:5 --no-cover --out out/no-cover
 just run scripts/run_model.jl --without inflation
 just run scripts/compare_links.jl --table
 just run scripts/compare_links.jl --years 100000 --seed 2026
+just run scripts/reserve_risk.jl --years 100000 --seed 2026
 ```
 
 `scripts/run_model.jl` takes `--years N` (default 100000), `--seed S` (default
@@ -162,13 +165,133 @@ and 99.5% TVaR and the 99.5% VaR. The `property` and `liability` columns hold ea
 capital: co-TVaR for the TVaR rows and spread VaR for the `var995` rows. The
 standalone columns show each class's own figure, which does not change with the link.
 
+## Reserve risk
+
+The insurer also owes 100 on old claims (section 2.1), and that is an
+estimate that can move. `src/Reserving.jl` holds the reserving methods of
+section 6.4 and Appendix A.
+
+**The chain ladder and its errors.** A `Triangle` holds cumulative payments by
+origin year (rows, oldest first) and development year (columns), with `NaN`
+where not yet known, and a tail factor of at least 1 (default 1): the growth
+from the last column to ultimate, paid in one lump the year after the last
+column. `read_triangle` reads one from a CSV file, skipping lines that start
+with `#`. `chain_ladder` gives the development factors and each origin year's
+reserve (Appendix A.1). `mack_errors` gives Mack's standard error to ultimate
+(Appendix A.2) and `merz_wuthrich_errors` the Merz-Wüthrich standard error of
+the one-year result (Appendix A.3), by origin year and in total; both need at
+least four origin years. The last variance follows Mack's own rule. The tail
+payment varies with the last column's variance and has no estimation error:
+with q the last variance over the tail squared and C the amount at the last
+column, q/C is added to every origin year's process part in Mack's formula,
+and in Merz-Wüthrich only to the oldest year, the one whose next step is the
+tail. `one_year_result(t, next)` adds a given next diagonal (one cumulative
+amount per origin year) to the triangle, refits the factors with the tail
+kept, projects again, and gives each origin year's loss: the rise in its
+estimated ultimate.
+
+**Checked on published triangles.** `test/fixtures` holds two published
+triangles: Merz and Wüthrich (2008), Tables 2 to 4, and Taylor and Ashe (1983)
+as printed by England, Verrall and Wüthrich (2019), Tables 1 and 2. The tests
+reproduce the published reserve, one-year and ultimate standard errors:
+2,237,826, 81,080 and 108,401 for the first, within 1 (each origin year within
+2.5, as the paper's inputs are rounded), and 18,680,856, 1,778,968 and
+2,447,095 for the second, each origin year within 1. On the 2008 paper's
+actual next diagonal the total loss is 40,075. None of this changes a figure
+that the model prints.
+
+**Our triangles.** The insurer's reserves of 100 had no claims history behind
+them. `data/triangle_property.csv` and `data/triangle_liability.csv` are an
+invented claims triangle for each class, of cumulative payments in GBP
+millions, and `data/claims_inflation.csv` is the past claims inflation by
+calendar year. The two triangles and the past inflation are the assumption:
+they are data files, not entries in `data/assumptions.toml`. Property runs off
+within its six years and has no tail. Liability has a tail factor of 1.01, a
+judgement held as `reserve.liability.tail_factor` (invented; at least 1; the
+last factor seen is 1.014). `load_reserves(a)` returns both triangles,
+restated, each with its tail.
+
+**Restated to today's prices.** Every past payment is restated to prices at
+the valuation date before the chain ladder is fitted. Origin year i after k
+years is paid in calendar year c = i + k - 1, and the latest diagonal is
+calendar year 10. Each yearly (not cumulative) payment is multiplied by
+(1 + rate in c)^0.5, for the half year of inflation since it was paid on
+average, and by (1 + rate) for every later year up to 10. The payments are
+then added up again. Restating does not lower the risk: liability's one-year
+error is 13.2% of its reserve as paid, and 13.6% restated. It is done
+because it is the right order of work, and because it lets future inflation
+be set separately.
+
+**By construction, not evidence.** Restated, the reserves are 30.000 for
+property and 69.995 for liability. Their one-year standard errors are 3.000
+and 9.512, and their errors to ultimate 3.395 and 14.578. Taken as
+independent, the two give about 10 over one year and 15 to ultimate, the
+figures in section 6.4. That agreement is by construction: the triangles
+were drawn from a random generator and scaled to give those figures, so it is
+no evidence for them. Reserves are not yet part of the capital figures:
+`scripts/run_model.jl` still covers next year's business only.
+
+**Simulating one year.** The formulas give a standard deviation only, and a
+99.5% figure needs a whole distribution. `simulate_reserve(t; years, seed,
+name)` simulates the one-year result by re-reserving, the "actuary in the
+box" of section 6.4. It bootstraps Mack's model, not the over-dispersed
+Poisson model, because only Mack's rests on the assumptions behind the
+Merz-Wüthrich formula, so only it can be checked against it (England, Verrall
+and Wüthrich, 2019, sections 2.2 and 3.2, and Appendix 1). For each simulated
+year it resamples the scaled residuals of the past individual factors, with
+Mack's bias adjustment and after subtracting their mean, and refits the
+factors. The paper's steps do not say to subtract the mean, but without it
+the average result on the Taylor-Ashe data is about 0.3% of the reserve
+instead of zero. It then draws next year's cumulative amounts, and the tail
+payment, from gamma distributions with Mack's mean and variance. Last, it adds
+that new diagonal to the original triangle, not the resampled one, refits
+and projects. A row holds next year's payments and then the re-estimated
+payments of each later year. Its total less the opening reserve is that
+simulated year's one-year loss. `simulate_ultimate` runs the same
+simulation to the end and gives each simulated year's total future payments.
+Each (seed, class, simulated year) has its own generator, so results are the
+same on any number of threads. With 400,000 simulations, on both published
+triangles and both of ours, the standard deviations are within 1% of the
+Merz-Wüthrich and Mack totals. The Taylor-Ashe one-year 99.5% VaR is within
+2% of the published 4,867,412.
+
+**The tail** has no estimation error, because nothing was estimated: the
+liability factor of 1.01 is a judgement, not a fit. Its payment still varies,
+with the last column's variance.
+
+**The script.** `scripts/reserve_risk.jl [--years N] [--seed S]` (defaults
+100000 and 2026) prints CSV with the header
+`class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995`, to three
+decimals: `one_year` and then `ultimate`, for `property`, `liability` and
+`together`. `together` adds the two classes, taken as independent. The
+mean and VaR are of the loss: the simulated outcome less the opening
+reserve. With the defaults:
+
+    class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995
+    property,one_year,30.000,3.000,2.992,0.002,7.875
+    property,ultimate,30.000,3.395,3.393,0.002,8.979
+    liability,one_year,69.995,9.512,9.528,0.029,26.035
+    liability,ultimate,69.995,14.578,14.602,0.037,41.499
+    together,one_year,99.995,9.974,9.996,0.031,27.310
+    together,ultimate,99.995,14.968,15.001,0.039,41.869
+
 ## Limitations
 
 - **Invented insurer, invented assumptions.** No value comes from real data,
   and none has been fitted or tested against experience.
-- **Premium risk only.** There is no reserve risk, market risk, credit risk
-  (including reinsurer default) or operational risk.
-- **A one-year horizon**, with no run-off to ultimate.
+- **Premium risk only in the capital figures.** Reserve risk is measured
+  (see "Reserve risk" above) but is not yet part of the capital figures, and
+  there is no market risk, credit risk (including reinsurer default) or
+  operational risk.
+- **The chain ladder may be the wrong model.** The reserve figures describe
+  variation around the chain ladder and assume that it is right (Appendix
+  A.5).
+- **Only what the triangle has seen.** Causes that the triangle has never
+  seen, such as a court ruling or a new kind of claim, are not covered, and
+  neither is error in the tail factor.
+- **A one-year horizon in the capital figures.** `scripts/reserve_risk.jl`
+  also runs the reserves off to ultimate, but the capital figures use one
+  year only.
 - **No independent validation.** Nobody other than the builders has checked
   the model (section 9.4).
 - **Not an SCR.** The figures are research results for an invented firm, not a

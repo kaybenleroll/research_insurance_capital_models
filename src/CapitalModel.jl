@@ -7,7 +7,9 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   link_scores, link_years,
   Assumptions, load_assumptions, loss_ratios, Losses, simulate_losses,
   run_model, write_years, inflation_factors,
-  seed_range, simulation_range
+  seed_range, simulation_range,
+  Triangle, read_triangle, chain_ladder, mack_errors, merz_wuthrich_errors,
+  one_year_result
 
 using Random: Xoshiro, randn, rand
 using SHA: sha256
@@ -648,6 +650,8 @@ function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
   foreach(wait, tasks)
   f
 end
+
+include("Reserving.jl")
 
 # The risks that `without` can switch off.
 const RISKS = ["inflation"]

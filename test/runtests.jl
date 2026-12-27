@@ -974,3 +974,21 @@ end
   open(io -> TOML.print(io, t), q, "w")
   @test_throws ArgumentError load_assumptions(q)
 end
+
+@testset "headline figures" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  c = Dict(CapitalModel.capital_summary(a, run_model(a; years = 100_000, seed = 2026)))
+  pins = ["required_capital_var995" => 109.4,
+          "required_capital_tvar995" => 140.1,
+          "allocated_tvar995_property" => 53.8,
+          "allocated_tvar995_liability" => 56.0,
+          "allocated_tvar995_reserve_property" => 4.5,
+          "allocated_tvar995_reserve_liability" => 17.1,
+          "allocated_tvar995_market_assets" => 7.2,
+          "allocated_tvar995_market_reserves" => -2.0,
+          "allocated_tvar995_default" => 0.8,
+          "allocated_tvar995_operational" => 2.6]
+  for (k, v) in pins
+    @test isapprox(c[k], v; atol = 0.051)
+  end
+end

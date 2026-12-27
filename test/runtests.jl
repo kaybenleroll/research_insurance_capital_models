@@ -514,45 +514,8 @@ end
 end
 
 tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in eachindex(r)]
-# The published triangles live in test/fixtures. If that directory is absent
-# (a copy of the tests without it), the same text is written to a temporary
-# directory so that the testset still runs.
-const FIXTURE_TEXT = Dict(
-  "merz_wuthrich_2008" => """
-# Merz and Wuthrich (2008), "Modelling the Claims Development Result for Solvency Purposes", CAS E-Forum, Fall 2008, Tables 2 to 4.
-origin_year,paid_1,paid_2,paid_3,paid_4,paid_5,paid_6,paid_7,paid_8,paid_9
-0,2202584,3210449,3468122,3545070,3621627,3644636,3669012,3674511,3678633
-1,2350650,3553023,3783846,3840067,3865187,3878744,3898281,3902425,
-2,2321885,3424190,3700876,3798198,3854755,3878993,3898825,,
-3,2171487,3165274,3395841,3466453,3515703,3548422,,,
-4,2140328,3157079,3399262,3500520,3585812,,,,
-5,2290664,3338197,3550332,3641036,,,,,
-6,2148216,3219775,3428335,,,,,,
-7,2143728,3158581,,,,,,,
-8,2144738,,,,,,,,
-""",
-  "taylor_ashe_1983" => """
-# Taylor and Ashe (1983), as printed in England, Verrall and Wuthrich (2019), "On the Lifetime and One-Year Views of Reserve Risk", Tables 1 and 2.
-origin_year,paid_1,paid_2,paid_3,paid_4,paid_5,paid_6,paid_7,paid_8,paid_9,paid_10
-1,357848,1124788,1735330,2218270,2745596,3319994,3466336,3606286,3833515,3901463
-2,352118,1236139,2170033,3353322,3799067,4120063,4647867,4914039,5339085,
-3,290507,1292306,2218525,3235179,3985995,4132918,4628910,4909315,,
-4,310608,1418858,2195047,3757447,4029929,4381982,4588268,,,
-5,443160,1136350,2128333,2897821,3402672,3873311,,,,
-6,396132,1333217,2180715,2985752,3691712,,,,,
-7,440832,1288463,2419861,3483130,,,,,,
-8,359480,1421128,2864498,,,,,,,
-9,376686,1363294,,,,,,,,
-10,344014,,,,,,,,,
-""")
-function fixture(f)
-  p = joinpath(@__DIR__, "fixtures", f * ".csv")
-  if !isfile(p)
-    p = joinpath(mktempdir(), f * ".csv")
-    write(p, FIXTURE_TEXT[f])
-  end
-  read_triangle(p)
-end
+# The published triangles live in test/fixtures; a missing file fails the tests.
+fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
 
 @testset "chain ladder on published triangles" begin
   near(x, z, d) = length(x) == length(z) && all(abs.(collect(x) .- collect(z)) .<= d)
@@ -660,18 +623,22 @@ end
   m(x) = sum(x) / length(x)
   sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
   r = load_reserves(a)
-  n = 40_000
-  for (name, t) in (("b", fixture("taylor_ashe_1983")), ("property", r.property), ("liability", r.liability))
+  n = 400_000
+  for (name, t) in (("mw", fixture("merz_wuthrich_2008")), ("b", fixture("taylor_ashe_1983")),
+                    ("property", r.property), ("liability", r.liability))
     res = sum(chain_ladder(t).reserves)
     y = simulate_reserve(t; years = n, seed = 3, name = name)
     @test size(y) == (n, size(t.paid, 1) - 1 + (t.tail > 1))
     x = vec(sum(y; dims = 2)) .- res
     u = simulate_ultimate(t; years = n, seed = 3, name = name) .- res
-    @test abs(sd(x) / merz_wuthrich_errors(t).total - 1) < 0.015
-    @test abs(sd(u) / mack_errors(t).total - 1) < 0.015
-    @test abs(m(x)) < 0.005 * res && abs(m(u)) < 0.005 * res
+    @test abs(sd(x) / merz_wuthrich_errors(t).total - 1) < 0.01
+    @test abs(sd(u) / mack_errors(t).total - 1) < 0.01
+    @test abs(m(x)) < 0.001 * res
+    @test abs(m(u)) < 0.001 * res
     # On average next year's payments are the expected ones
     @test abs(m(y[:, 1]) / CapitalModel.expected_payments(t)[1] - 1) < 0.01
+    # England, Verrall and Wuthrich (2019): Taylor-Ashe's one-year 99.5% VaR
+    name == "b" && @test abs(value_at_risk(x, 0.995) / 4_867_412 - 1) < 0.02
   end
   t = r.liability
   y = simulate_reserve(t; years = 300, seed = 4, name = "liability", ntasks = 1)
@@ -940,11 +907,14 @@ end
   @test_throws ArgumentError CapitalModel.operational_cost(with("operational.typical_cost" => 0))
   # With the multiplier at 1: about 15.5 at 1 in 200 (section 6.7)
   one = "operational.catastrophe_multiplier" => 1.0
-  n = 200_000
-  x = CapitalModel.operational_losses(with(one), zeros(n); seed = 3)
-  @test abs(value_at_risk(x, 0.995) - 15.46) < 1.2
+  x = CapitalModel.operational_losses(with(one), zeros(400_000); seed = 3)
+  @test abs(value_at_risk(x, 0.995) - 15.46) < 0.8
+  # The mean: frequency times the mean cost, exp(sigma^2 / 2) times the typical cost
+  sigma = log(a["operational.severe_cost"] / a["operational.typical_cost"]) / 1.645
+  @test abs(m(x) / (a["operational.frequency"] * a["operational.typical_cost"] * exp(sigma^2 / 2)) - 1) < 0.03
   @test minimum(x) == 0 && abs(m(x .> 0) - (1 - exp(-0.1))) < 0.003
   # Twice as many failures in a year with a catastrophe loss
+  n = 200_000
   cat = repeat([0.0, 5.0], n ÷ 2)
   y = CapitalModel.operational_losses(a, cat; seed = 3)
   @test abs(m(y[cat .> 0] .> 0) - (1 - exp(-0.2))) < 0.005

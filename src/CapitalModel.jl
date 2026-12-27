@@ -663,9 +663,11 @@ inflation_rng(seed, year) =
     inflation_factors(a; years, seed, ntasks = Threads.nthreads()) -> Vector{Float64}
 
 One claims inflation factor per simulated year: lognormal with mean 1 and
-coefficient of variation `economy.inflation.cv`. `run_model` multiplies
-property's attritional and large losses, and liability's losses, in row `i`
-by factor `i`. Each (seed, simulated year) has its own generator, built
+coefficient of variation `economy.inflation.cv`. `run_model` takes `f[i] - 1` as row `i`'s surprise and carries it on, at
+`economy.inflation.carry_over` times the year before, into the later years
+in which each class's claims are paid, by that class's payment pattern: it
+multiplies property's attritional and large losses, and liability's losses,
+by the resulting factor, not by `f[i]` itself (see `run_model`). Each (seed, simulated year) has its own generator, built
 from the SHA-256 of a text key, so the result does not depend on `ntasks` or on
 the number of threads, and a shorter run is the start of a longer one.
 """
@@ -1050,6 +1052,20 @@ function column_premiums(a::Assumptions, classes::AbstractVector{<:AbstractStrin
   [c == "property" ? p[1] : c == "liability" ? p[2] : 0.0 for c in classes]
 end
 
+# The inflation factor of new business less 1: with `w` a class's payment
+# pattern (`payment_pattern`), a surprise `s` and a carry-over `c`, the sum over
+# payment years t of w_t ((1 + s)(1 + s c)...(1 + s c^(t - 1)) - 1). It is
+# exactly 0 when `s` is 0, and `s` (to rounding) when `c` is 0.
+function new_business_excess(w::AbstractVector{<:Real}, s::Float64, c::Float64)
+  m = 1.0
+  e = 0.0
+  for (t, x) in enumerate(w)
+    m *= 1 + s * c^(t - 1)
+    e += x * (m - 1)
+  end
+  e
+end
+
 """
     run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
               without = String[]) -> Years
@@ -1060,8 +1076,15 @@ false), then pair the two classes' years with `link_years`, seeded from
 `seed`. Liability buys no cover, so its net loss is its gross loss.
 
 After the link, unless `"inflation"` is in `without`, each row's property
-attritional and large losses and liability loss are multiplied by that year's
-`inflation_factors`; catastrophe losses and recoveries are not inflated. An
+attritional and large losses and liability loss take that year's inflation
+surprise, `s = f[i] - 1` with `f` from `inflation_factors`, carried on into
+the later years in which the year's claims are paid, as for old claims. With
+`w_t` the share of a class's claims paid in development year t
+(`payment_pattern` of its triangle from `load_reserves`, whatever `without`
+says) and `c` = `economy.inflation.carry_over`, the losses are multiplied by
+m(s) = 1 + the sum over t of w_t ((1 + s)(1 + s c)...(1 + s c^(t - 1)) - 1).
+With `c` 0 this is 1 + s. Catastrophe losses and recoveries are not inflated,
+and no expected inflation or discounting is applied to new business. An
 unknown name in `without` throws an `ArgumentError`.
 
 Unless `"reserve"` is in `without`, two more columns follow the classes, named
@@ -1116,13 +1139,19 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   # link_years returns property then liability; the reserve columns are
   # appended only afterwards, so the positional access below is safe.
   if f !== nothing
-    # Link first, then inflate: row i of both classes takes year i's factor.
-    # Catastrophe losses are not inflated, so the recoveries do not change.
-    extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* (f .- 1)
+    # Link first, then inflate: row i of both classes takes year i's surprise,
+    # carried on over each class's payment pattern. Catastrophe losses are not
+    # inflated, so the recoveries do not change.
+    r = load_reserves(a)
+    c = num(a, "economy.inflation.carry_over")
+    wp = payment_pattern(r.property)
+    wl = payment_pattern(r.liability)
+    extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* [new_business_excess(wp, x - 1, c) for x in f]
     y.gross[:, 1] .+= extra
     y.net[:, 1] .+= extra
-    y.gross[:, 2] .*= f
-    y.net[:, 2] .*= f
+    ml = [1 + new_business_excess(wl, x - 1, c) for x in f]
+    y.gross[:, 2] .*= ml
+    y.net[:, 2] .*= ml
   end
   # The further columns, in order: each one's name, gross loss and net loss.
   names = copy(y.classes)

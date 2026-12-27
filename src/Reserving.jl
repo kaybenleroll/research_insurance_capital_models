@@ -127,6 +127,24 @@ function expected_payments(t::Triangle)::Vector{Float64}
   out
 end
 
+"""
+    payment_pattern(t) -> Vector{Float64}
+
+The share of an origin year's ultimate paid in each development year, from the
+chain ladder of `t`: with `f = chain_ladder(t).factors`, C_1 = 1 and
+C_(k+1) = C_k f_k, then one more term, the last C times `t.tail`, if the tail
+is above 1. With U the last C, the shares are C_1 / U and (C_k - C_(k-1)) / U.
+They add up to 1: `n` shares for an `n`-column triangle, or `n + 1` with a tail.
+"""
+function payment_pattern(t::Triangle)::Vector{Float64}
+  cum = [1.0]
+  for x in chain_ladder(t).factors
+    push!(cum, cum[end] * x)
+  end
+  t.tail > 1 && push!(cum, cum[end] * t.tail)
+  diff([0.0; cum]) ./ cum[end]
+end
+
 # ---------------------------------------------------------------------------
 # Mack and Merz-Wuthrich (Appendix A.2 and A.3)
 # ---------------------------------------------------------------------------

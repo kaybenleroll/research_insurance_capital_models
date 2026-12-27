@@ -421,16 +421,27 @@ end
   @test isempty(inflation_factors(a; years = 0, seed = 1))
   @test_throws ArgumentError inflation_factors(a; years = -1, seed = 1)
   @test_throws ArgumentError inflation_factors(a; years = 10, seed = 1, ntasks = 0)
-  # Link first, then inflate: row i of both classes takes year i's factor
+  # Link first, then inflate: row i of both classes takes year i's surprise,
+  # carried on over the class's payment pattern (economy.inflation.carry_over)
   n = 2000
   s = simulate_losses(a; years = n, seed = 2)
   g = inflation_factors(a; years = n, seed = 2)
+  rs = load_reserves(a)
+  function pattern(tr)
+    cum = cumprod([1.0; chain_ladder(tr).factors])
+    tr.tail > 1 && push!(cum, cum[end] * tr.tail)
+    diff([0.0; cum]) ./ cum[end]
+  end
+  co = a["economy.inflation.carry_over"]
+  carried(w, x) = 1 + sum(w[k] * (prod(1 + (x - 1) * co^(j - 1) for j in 1:k) - 1) for k in eachindex(w))
+  gp = [carried(pattern(rs.property), x) for x in g]
+  gl = [carried(pattern(rs.liability), x) for x in g]
   for l in (Independent(), GaussianLink(0.25), TLink(0.25, 5), Comonotone(), Countermonotone())
     on = run_model(a; years = n, seed = 2, link = l)
     off = run_model(a; years = n, seed = 2, link = l, without = ["inflation"])
-    @test isapprox(on.gross[:, 2], off.gross[:, 2] .* g; rtol = 1e-12)
+    @test isapprox(on.gross[:, 2], off.gross[:, 2] .* gl; rtol = 1e-12)
     @test on.net[:, 2] == on.gross[:, 2]
-    @test isapprox(on.gross[:, 1] .- off.gross[:, 1], (s.attritional[:, 1] .+ s.large[:, 1]) .* (g .- 1); atol = 1e-9)
+    @test isapprox(on.gross[:, 1] .- off.gross[:, 1], (s.attritional[:, 1] .+ s.large[:, 1]) .* (gp .- 1); atol = 1e-9)
     # Catastrophe losses are not inflated, so the recoveries do not change
     @test isapprox(on.gross .- on.net, off.gross .- off.net; atol = 1e-9)
   end
@@ -456,6 +467,50 @@ end
   v = [value_at_risk(x, 0.995) for x in ts]
   @test r.var995 == seed_range(v[1], v)
   @test r != simulation_range(a; years = 1000, seed = 4, batches = 3)
+end
+
+@testset "inflation carry-over on new business" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  @test a["economy.inflation.carry_over"] == 0.5
+  r = load_reserves(a)
+  # Each class's payment pattern, from its restated triangle
+  function shares(t)
+    cum = cumprod([1.0; chain_ladder(t).factors])
+    t.tail > 1 && push!(cum, cum[end] * t.tail)
+    diff([0.0; cum]) ./ cum[end]
+  end
+  wp, wl = shares(r.property), shares(r.liability)
+  @test length(wp) == 6 && length(wl) == 11
+  @test round.(wp; digits = 4) == [0.5061, 0.3498, 0.0803, 0.0550, 0.0063, 0.0024]
+  c = a["economy.inflation.carry_over"]
+  factor(w, s) = 1 + sum(w[t] * (prod(1 + s * c^(k - 1) for k in 1:t) - 1) for t in eachindex(w))
+  # A 4% surprise adds about 5.2% to property and 6.7% to liability, not 4%
+  @test round(factor(wp, 0.04); digits = 5) == 1.05217
+  @test round(factor(wl, 0.04); digits = 5) == 1.06671
+  n = 2000
+  s = simulate_losses(a; years = n, seed = 5)
+  f = inflation_factors(a; years = n, seed = 5)
+  mp = [factor(wp, x - 1) for x in f]
+  ml = [factor(wl, x - 1) for x in f]
+  # The pattern comes from the triangles whatever `without` says, reserve included
+  for (l, w) in ((Independent(), String[]), (GaussianLink(0.25), String[]),
+                 (Comonotone(), String[]), (GaussianLink(0.25), ["reserve"]))
+    on = run_model(a; years = n, seed = 5, link = l, without = w)
+    off = run_model(a; years = n, seed = 5, link = l, without = [w; "inflation"])
+    @test isapprox(on.gross[:, 2], off.gross[:, 2] .* ml; rtol = 1e-12)
+    @test on.net[:, 2] == on.gross[:, 2]
+    @test isapprox(on.gross[:, 1] .- off.gross[:, 1],
+                   (s.attritional[:, 1] .+ s.large[:, 1]) .* (mp .- 1); atol = 1e-9)
+    # Catastrophe losses are not inflated, so the recoveries do not change
+    @test isapprox(on.gross[:, 1:2] .- on.net[:, 1:2], off.gross[:, 1:2] .- off.net[:, 1:2]; atol = 1e-9)
+  end
+  # With no carry-over the factor is the year's own, 1 + s
+  a0 = deepcopy(a)
+  a0.entries["economy.inflation.carry_over"]["value"] = 0.0
+  on = run_model(a0; years = n, seed = 5)
+  off = run_model(a0; years = n, seed = 5, without = ["inflation"])
+  @test isapprox(on.gross[:, 2], off.gross[:, 2] .* f; rtol = 1e-12)
+  @test isapprox(on.gross[:, 1] .- off.gross[:, 1], (s.attritional[:, 1] .+ s.large[:, 1]) .* (f .- 1); atol = 1e-9)
 end
 
 tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in eachindex(r)]

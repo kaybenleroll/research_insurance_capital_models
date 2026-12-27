@@ -1037,3 +1037,64 @@ end
     @test abs(cor(x[i], x[j])) < 0.015
   end
 end
+
+@testset "reserves at a yield above inflation" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  b = deepcopy(a)
+  b.entries["economy.yield"]["value"] = 0.05
+  @test b["economy.yield"] != b["economy.expected_inflation"]
+  m(x) = sum(x) / length(x)
+  # The opening reserve is discounted as the rows are, so each column's mean is about 0
+  y = run_model(b; years = 20_000, seed = 2, without = ["inflation", "market"])
+  for c in ("reserve_property", "reserve_liability")
+    @test abs(m(y.net[:, findfirst(==(c), y.classes)])) < 0.25
+  end
+end
+
+@testset "default and market reserves in the run" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  b = deepcopy(a)
+  b.entries["credit.default_probability"]["value"] = 0.3
+  b.entries["credit.default_probability_stressed"]["value"] = 1.0
+  n = 4000
+  y = run_model(b; years = n, seed = 2, without = ["inflation"])
+  col(c) = y.net[:, findfirst(==(c), y.classes)]
+  # The run passes the year's catastrophe loss and recovery to default_losses
+  s = simulate_losses(b; years = n, seed = 2)
+  rec = recovery.(Layer(30, 40), s.catastrophe[:, 1])
+  @test count(>=(70), s.catastrophe[:, 1]) > 0
+  @test col("default") == CapitalModel.default_losses(b, s.catastrophe[:, 1], rec; seed = 2)
+  # market_reserves: the change in value, when the yield moves, of the rows linked to each year
+  r = load_reserves(b)
+  dy = CapitalModel.yield_changes(b, nothing; years = n, seed = 2)
+  want = zeros(n)
+  for (name, t) in (("property", r.property), ("liability", r.liability))
+    rows = simulate_reserve(t; years = n, seed = 2, name = name)
+    v = [value_payments(b, view(rows, i, :)) for i in 1:n]
+    res = col("reserve_" * name)
+    opening = value_payments(b, CapitalModel.expected_payments(t))
+    @test isapprox(sort(res), sort(v) .- opening; atol = 1e-9)
+    # Sorted, the column and the rows' values pair each year with its row
+    linked = zeros(Int, n)
+    linked[sortperm(res)] = sortperm(v)
+    for i in 1:n
+      row = view(rows, linked[i], :)
+      want[i] += value_payments(b, row; yield_change = dy[i]) - value_payments(b, row)
+    end
+  end
+  @test all(isapprox.(col("market_reserves"), want; atol = 1e-9))
+end
+
+@testset "each reserve link its own" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  b = deepcopy(a)
+  b.entries["link.reserve_property.rho"]["value"] = 1.0
+  b.entries["link.reserve_liability.rho"]["value"] = 0.0
+  m(x) = sum(x) / length(x)
+  cor(x, z) = (dx = x .- m(x); dz = z .- m(z); sum(dx .* dz) / sqrt(sum(abs2, dx) * sum(abs2, dz)))
+  rk(x) = Float64.(invperm(sortperm(x)))
+  y = run_model(b; years = 4000, seed = 2, without = ["inflation"])
+  col(c) = findfirst(==(c), y.classes)
+  @test rk(y.net[:, col("reserve_property")]) == rk(y.gross[:, col("property")])
+  @test abs(cor(rk(y.net[:, col("reserve_liability")]), rk(y.gross[:, col("liability")]))) < 0.06
+end

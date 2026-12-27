@@ -82,12 +82,22 @@ takes the factor of its new row.
 **Shared inflation.** There is one claims inflation surprise per simulated
 year (`inflation_factors`): a lognormal factor with mean 1 and coefficient of
 variation `economy.inflation.cv` (0.04, invented; the program in section 9.7 is
-the source). It multiplies property's attritional and large losses, and
-liability's losses, so a year of high inflation is bad for both classes
-together. It comes on top of the class spreads and the link, which do not
+the source), the surprise s being the factor less 1. It raises property's
+attritional and large losses, and liability's losses, so a year of high
+inflation is bad for both classes together. The surprise does not stop at the
+year's own prices: as for old claims (see "Reserves in the model" below), it
+carries on into each later year in which the year's claims are paid, at
+`economy.inflation.carry_over` (0.5) times the year before. Each class's
+claims are taken to be paid in the pattern of its own restated triangle (the
+chain ladder's factors, and liability's tail), and the share paid in year t of
+the claims' life is multiplied by (1 + s)(1 + s/2)(1 + s/4)… to t terms. So a
+4% surprise adds about 5.2% to property's attritional and large losses and
+6.7% to liability's losses, not 4%; with a carry-over of 0 it would add 4%. No
+expected inflation and no discounting are applied to next year's business.
+The surprise comes on top of the class spreads and the link, which do not
 change. Catastrophe losses are not inflated, so the reinsurance recoveries are
 the same with and without it. The classes are paired on their losses before
-inflation, and then year i's factor is applied to both classes in row i; the
+inflation, and then year i's surprise is applied to both classes in row i; the
 other order would give the two classes different years' inflation. Each (seed,
 year) has its own generator, so the results are the same on any number of
 threads, and a shorter run's factors are the start of a longer run's.
@@ -330,11 +340,11 @@ there is no cover on old claims, so gross equals net.
   and `market_reserves` with them, and leaves the other columns unchanged.
 
 With the defaults (100,000 years, seed 2026) and market risk, reinsurer default and operational risk off
-(`--without market,default,operational`), the reserves raise VaR from 174.1
-to 190.6 and TVaR from 205.0 to 222.2, so required capital goes from 84.1 to
-100.6 on VaR and from 115.0 to 132.2 on TVaR. The own funds of 60
+(`--without market,default,operational`), the reserves raise VaR from 174.3
+to 191.6 and TVaR from 205.7 to 223.6, so required capital goes from 84.3 to
+101.6 on VaR and from 115.7 to 133.6 on TVaR. The own funds of 60
 (`own_funds`) are now well below required capital on both measures. The TVaR
-split is 55.3 property, 57.1 liability, 4.0 `reserve_property` and 15.8
+split is 54.9 property, 58.3 liability, 4.1 `reserve_property` and 16.3
 `reserve_liability`.
 
 ## Market risk
@@ -430,13 +440,13 @@ standard deviation of 2.80 and a 99.5% VaR of 16.9.
 ## With every risk on
 
 `julia --project=. -t auto scripts/run_model.jl` at the defaults gives a VaR of
-197.2 and a TVaR of 228.1, so required capital is 107.2 on VaR and 138.1 on
+199.4 and a TVaR of 230.1, so required capital is 109.4 on VaR and 140.1 on
 TVaR. The risks on are premium, reserve, market, reinsurer default and
-operational risk. The TVaR split is 53.9 property, 55.0 liability, 4.4
-`reserve_property`, 16.6 `reserve_liability`, 6.5 `market_assets`, −1.8
-`market_reserves`, 0.9 `default` and 2.6 `operational`. The VaR split is 34.3,
-40.8, 4.4, 18.0, 9.0, −2.5, 1.1 and 2.1. The 95% range is 195.6 to 198.8 for
-the VaR and 224.8 to 231.3 for the TVaR. The own funds of 60 are well below
+operational risk. The TVaR split is 53.8 property, 56.0 liability, 4.5
+`reserve_property`, 17.1 `reserve_liability`, 7.2 `market_assets`, −2.0
+`market_reserves`, 0.8 `default` and 2.6 `operational`. The VaR split is 38.4,
+40.9, 4.2, 17.9, 7.6, −2.2, 1.1 and 1.5. The 95% range is 198.1 to 200.8 for
+the VaR and 226.7 to 233.4 for the TVaR. The own funds of 60 are well below
 required capital on both measures.
 
 ## Limitations

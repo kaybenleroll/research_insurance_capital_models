@@ -992,3 +992,48 @@ end
     @test isapprox(c[k], v; atol = 0.051)
   end
 end
+
+@testset "loss spreads" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  m(x) = sum(x) / length(x)
+  sd(x) = sqrt(sum(abs2, x .- m(x)) / (length(x) - 1))
+  s = simulate_losses(a; years = 100_000, seed = 1)
+  # A Poisson count of lognormal sizes: variance lambda mu^2 (1 + cv^2)
+  for (x, k) in ((s.large[:, 1], "loss.property.large"), (s.catastrophe[:, 1], "loss.property.catastrophe"),
+                 (s.large[:, 2], "loss.liability.large"))
+    lambda, mu, cv = a[k * ".frequency"], a[k * ".severity_mean"], a[k * ".severity_cv"]
+    @test abs(sd(x) / sqrt(lambda * mu^2 * (1 + cv^2)) - 1) < 0.06
+  end
+end
+
+@testset "capital summary uses net losses" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  # 200 years: property gross 300 every year and net the year's number; liability 0
+  gross = hcat(fill(300.0, 200), zeros(200))
+  net = hcat(collect(1.0:200.0), zeros(200))
+  v = Dict(CapitalModel.capital_summary(a, Years(["property", "liability"], gross, net)))
+  @test v["var995"] ≈ 199
+  @test v["tvar995"] ≈ 200
+  @test v["allocated_tvar995_property"] ≈ 150
+  @test v["allocated_var995_property"] ≈ 149
+end
+
+@testset "random streams are unlinked" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  with(kv...) = (b = deepcopy(a); foreach(p -> (b.entries[p[1]]["value"] = p[2]), kv); b)
+  m(x) = sum(x) / length(x)
+  cor(x, z) = (dx = x .- m(x); dz = z .- m(z); sum(dx .* dz) / sqrt(sum(abs2, dx) * sum(abs2, dz)))
+  n = 100_000
+  # Not named b: `with` assigns its own b, which would then be this testset's
+  ops = with("operational.frequency" => 1.0, "operational.catastrophe_multiplier" => 1.0)
+  credit = with("credit.default_probability" => 0.5, "credit.default_probability_stressed" => 0.5)
+  @test ops["operational.frequency"] == 1 && credit["operational.frequency"] == a["operational.frequency"]
+  # Values, or failed / not failed: ranks would go wrong on the tied zeros
+  x = [inflation_factors(a; years = n, seed = 2),
+       CapitalModel.yield_changes(a, nothing; years = n, seed = 2),
+       Float64.(CapitalModel.operational_losses(ops, zeros(n); seed = 2) .> 0),
+       Float64.(CapitalModel.default_losses(credit, fill(50.0, n), fill(20.0, n); seed = 2) .> 0)]
+  for i in 1:4, j in (i + 1):4
+    @test abs(cor(x[i], x[j])) < 0.015
+  end
+end

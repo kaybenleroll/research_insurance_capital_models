@@ -7,7 +7,7 @@ build:
 
 # Run the tests in the image
 test: build
-  {{engine}} run --rm -v "$PWD:/work" -w /work {{image}} julia --project=. -e 'using Pkg; Pkg.test()'
+  {{engine}} run --rm -v "$PWD:/work" -w /work {{image}} julia --project=. --threads=4 -e 'using Pkg; Pkg.test()'
 
 # Run a Julia script from the repository in the image
 run script *args: build

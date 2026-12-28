@@ -1477,3 +1477,163 @@ end
   @test w.by_year ≈ sqrt.([0, 6942496 / 33075, 65639596 / 180075, 23906498044 / 14586075]) rtol = 1e-10
   @test w.total ≈ sqrt(42244350544 / 14586075) rtol = 1e-10
 end
+
+# ---------------------------------------------------------------------------
+# The steps of load_assumptions (#75), each on values in memory
+# ---------------------------------------------------------------------------
+
+@testset "each assumption id has its own rule" begin
+  M = CapitalModel
+  # The ids and their order, as before the rules were tabled
+  @test M.ASSUMPTION_IDS == [
+    "own_funds", "premium.property.gross", "premium.liability.gross",
+    "reinsurance.property.retention", "reinsurance.property.limit", "reinsurance.property.premium",
+    "loss.property.attritional.mean", "loss.property.attritional.cv",
+    "loss.property.large.frequency", "loss.property.large.severity_mean", "loss.property.large.severity_cv",
+    "loss.property.catastrophe.frequency", "loss.property.catastrophe.severity_mean",
+    "loss.property.catastrophe.severity_cv",
+    "loss.liability.attritional.mean", "loss.liability.attritional.cv",
+    "loss.liability.large.frequency", "loss.liability.large.severity_mean", "loss.liability.large.severity_cv",
+    "link.type", "link.rho", "link.degrees_of_freedom", "economy.inflation.cv",
+    "reserve.liability.tail_factor", "link.reserve_property.rho", "link.reserve_liability.rho",
+    "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
+    "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
+    "credit.default_probability", "credit.default_probability_stressed", "credit.loss_given_default",
+    "operational.frequency", "operational.typical_cost", "operational.severe_cost",
+    "operational.catastrophe_multiplier", "plan.property.loss_ratio", "plan.liability.loss_ratio"]
+  @test allunique(M.ASSUMPTION_IDS)
+  @test all(id -> haskey(M.RULE_OF_ID, id), M.ASSUMPTION_IDS) && length(M.RULE_OF_ID) == 42
+end
+
+@testset "real_within" begin
+  rw = CapitalModel.real_within
+  @test rw(0, 0, 1) && rw(1, 0, 1) && rw(0.5, 0, 1) && rw(-1, -1, 1)
+  @test !rw(-0.1, 0, 1) && !rw(1.1, 0, 1)
+  @test !rw(true, 0, 1) && !rw(false, 0, 1)          # a Bool is not a number here
+  @test !rw("0.5", 0, 1) && !rw(nothing, 0, 1) && !rw(Any[], 0, 1)
+  @test !rw(NaN, 0, 1) && !rw(NaN, -Inf, Inf)
+  @test rw(Inf, 0, Inf) && !rw(Inf, 0, Inf; finite = true)
+  @test rw(1e300, 0, Inf; finite = true) && !rw(-Inf, -Inf, 0; finite = true)
+  @test rw(0.1, 0.1, Inf; finite = true) && !rw(0.09, 0.1, Inf; finite = true)
+end
+
+@testset "assumption_list" begin
+  al(d) = CapitalModel.assumption_list(d, "f.toml")
+  l = Any[Dict("id" => "own_funds")]
+  @test al(Dict("assumption" => l)) === l
+  @test al(Dict("assumption" => Any[])) == Any[]
+  for d in (Dict("x" => 1), Dict("assumption" => 1), Dict("assumption" => Dict("id" => "own_funds")))
+    @test refusal(() -> al(d)) == "f.toml: no [[assumption]] tables"
+  end
+end
+
+@testset "check_entry" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  list = TOML.parsefile(path)["assumption"]
+  good = list[1]                                     # own_funds
+  plan = only(filter(e -> e["id"] == "plan.property.loss_ratio", list))
+  ce(e, taken = String[]) = CapitalModel.check_entry(e, 4, taken, "f.toml")
+  with(e, f, v) = merge(e, Dict(f => v))
+  without(e, f) = (local c = copy(e); delete!(c, f); c)
+  @test ce(good) == "own_funds"
+  @test ce(plan) == "plan.property.loss_ratio"
+  @test ce(with(good, "value", "anything")) == "own_funds"     # the value is not checked here
+  @test ce(good, ["link.rho"]) == "own_funds"
+  @test refusal(() -> ce(1)) == "f.toml: assumption 4 is not a table"
+  for f in ("id", "value", "unit", "owner", "reason", "alternatives", "disproof", "invented")
+    @test refusal(() -> ce(without(good, f))) == "f.toml: assumption 4 lacks the field $f"
+  end
+  @test refusal(() -> ce(with(good, "id", 7))) == "f.toml: assumption 4 has an id that is not text"
+  @test refusal(() -> ce(good, ["own_funds"])) == "f.toml: id own_funds is repeated"
+  @test refusal(() -> ce(with(good, "id", "own_fund"))) == "f.toml: unknown id own_fund"
+  for f in ("unit", "owner", "reason", "disproof")
+    @test refusal(() -> ce(with(good, f, 7))) == "f.toml: own_funds: $f must be text"
+  end
+  @test refusal(() -> ce(with(good, "alternatives", "none"))) == "f.toml: own_funds: alternatives must be an array"
+  @test refusal(() -> ce(with(good, "invented", "yes"))) == "f.toml: own_funds: invented must be true or false"
+  @test refusal(() -> ce(without(plan, "gap_reason"))) == "f.toml: plan.property.loss_ratio: a plan loss ratio needs a gap_reason"
+  @test refusal(() -> ce(with(plan, "gap_reason", 7))) == "f.toml: plan.property.loss_ratio: a plan loss ratio needs a gap_reason"
+  # Several faults: the first in the order of the checks is reported
+  @test refusal(() -> ce(with(without(good, "owner"), "id", 7))) == "f.toml: assumption 4 lacks the field owner"
+  @test refusal(() -> ce(with(with(good, "unit", 1), "invented", "no"), ["own_funds"])) == "f.toml: id own_funds is repeated"
+  @test refusal(() -> ce(with(with(good, "unit", 1), "invented", "no"))) == "f.toml: own_funds: unit must be text"
+end
+
+@testset "check_value" begin
+  cv(id, v) = CapitalModel.check_value(id, v, "f.toml")
+  ok(id, v) = cv(id, v) === nothing
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  # Every id accepts its value in the data file
+  @test all(id -> ok(id, a[id]), CapitalModel.ASSUMPTION_IDS)
+  for id in ("own_funds", "economy.yield", "plan.liability.loss_ratio")
+    @test ok(id, 0) && ok(id, 1e6)
+    for v in (-1, -0.5, true, Inf, NaN, "1")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id: value must be a number of at least 0, got $v"
+    end
+  end
+  for id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
+    @test ok(id, -1) && ok(id, 1) && ok(id, 0.25)
+    for v in (-1.5, 1.5, true, NaN, "0")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id must be a number between -1 and 1, got $v"
+    end
+  end
+  for id in ("credit.default_probability", "credit.default_probability_stressed",
+             "credit.loss_given_default", "economy.inflation.carry_over")
+    @test ok(id, 0) && ok(id, 1) && ok(id, 0.5)
+    for v in (-0.1, 1.1, false, NaN, "0.5")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id must be a number between 0 and 1, got $v"
+    end
+  end
+  @test ok("reserve.liability.tail_factor", 1) && ok("reserve.liability.tail_factor", 1.5)
+  for v in (0.99, Inf, true, "1.01")
+    @test refusal(() -> cv("reserve.liability.tail_factor", v)) ==
+          "f.toml: reserve.liability.tail_factor must be a finite number of at least 1, got $v"
+  end
+  @test ok("link.degrees_of_freedom", 0.1) && ok("link.degrees_of_freedom", 5)
+  for v in (0, 0.09, Inf, true)
+    @test refusal(() -> cv("link.degrees_of_freedom", v)) ==
+          "f.toml: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"
+  end
+  for v in ("independent", "gaussian", "t", "comonotone", "countermonotone")
+    @test ok("link.type", v)
+  end
+  for v in ("clayton", "T", 1, true)
+    @test refusal(() -> cv("link.type", v)) ==
+          "f.toml: link.type must be one of independent, gaussian, t, comonotone, countermonotone, got $v"
+  end
+end
+
+@testset "check_complete" begin
+  ids = CapitalModel.ASSUMPTION_IDS
+  cc(found) = CapitalModel.check_complete(found, "f.toml")
+  @test cc(ids) === nothing
+  @test cc(Set(reverse(ids))) === nothing
+  @test cc([ids; "extra"]) === nothing
+  @test refusal(() -> cc(ids[2:end])) == "f.toml: id own_funds is missing"
+  # The first missing id in the order of ASSUMPTION_IDS is named
+  @test refusal(() -> cc(filter(!in(("market.assets", "link.rho")), ids))) == "f.toml: id link.rho is missing"
+  @test refusal(() -> cc(String[])) == "f.toml: id own_funds is missing"
+end
+
+@testset "load_assumptions reports the first fault" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  function said(f!)
+    local d = TOML.parsefile(path)
+    f!(d["assumption"])
+    local p = tempname()
+    open(io -> TOML.print(io, d), p, "w")
+    (p, refusal(() -> load_assumptions(p)))
+  end
+  # A bad value in one entry comes before a missing field in the next
+  p, m = said(e -> (e[3]["value"] = -7; delete!(e[4], "owner")))
+  @test m == "$p: premium.liability.gross: value must be a number of at least 0, got -7"
+  # Within an entry, its fields come before its value
+  p, m = said(e -> (e[3]["unit"] = 1; e[3]["value"] = true))
+  @test m == "$p: premium.liability.gross: unit must be text"
+  # A fault in an entry comes before a missing id
+  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "loss.property.attritional.mean", e))["value"] = -7))
+  @test m == "$p: loss.property.attritional.mean: value must be a number of at least 0, got -7"
+  # Missing ids come before the operational costs
+  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "operational.typical_cost", e))["value"] = 0))
+  @test m == "$p: id own_funds is missing"
+end

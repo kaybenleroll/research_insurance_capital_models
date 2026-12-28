@@ -452,38 +452,69 @@ end
 # Assumptions held as data (docs/capital-models.md sections 8.2 and 11.3)
 # ---------------------------------------------------------------------------
 
-# Every id that data/assumptions.toml must hold, once each, and no other.
-const ASSUMPTION_IDS = [
-  "own_funds",
-  "premium.property.gross", "premium.liability.gross",
-  "reinsurance.property.retention", "reinsurance.property.limit",
-  "reinsurance.property.premium",
-  "loss.property.attritional.mean", "loss.property.attritional.cv",
-  "loss.property.large.frequency", "loss.property.large.severity_mean",
-  "loss.property.large.severity_cv",
-  "loss.property.catastrophe.frequency", "loss.property.catastrophe.severity_mean",
-  "loss.property.catastrophe.severity_cv",
-  "loss.liability.attritional.mean", "loss.liability.attritional.cv",
-  "loss.liability.large.frequency", "loss.liability.large.severity_mean",
-  "loss.liability.large.severity_cv",
-  "link.type", "link.rho", "link.degrees_of_freedom",
-  "economy.inflation.cv",
-  "reserve.liability.tail_factor",
-  "link.reserve_property.rho", "link.reserve_liability.rho",
-  "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
-  "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
-  "credit.default_probability", "credit.default_probability_stressed",
-  "credit.loss_given_default",
-  "operational.frequency", "operational.typical_cost", "operational.severe_cost",
-  "operational.catastrophe_multiplier",
-  "plan.property.loss_ratio", "plan.liability.loss_ratio",
-]
-
 # The fields every entry must have.
 const ASSUMPTION_FIELDS = ["id", "value", "unit", "owner", "reason",
                            "alternatives", "disproof", "invented"]
 
 const LINK_TYPES = ["independent", "gaussian", "t", "comonotone", "countermonotone"]
+
+# Whether `v` is a real number, not a Bool, from `lo` to `hi` (both allowed),
+# and with `finite`, not infinite or NaN.
+function real_within(v, lo::Real, hi::Real; finite::Bool = false)::Bool
+  v isa Real && !(v isa Bool) && (!finite || isfinite(v)) && lo <= v <= hi
+end
+
+# The rule for one assumption's value: `accepts(v)` says whether `v` is allowed,
+# and `problem` is what the error says after the id, as in
+# "<path>: <id><problem>, got <v>".
+struct ValueRule
+  accepts::Function
+  problem::String
+end
+
+const AT_LEAST_0 = ValueRule(v -> real_within(v, 0, Inf; finite = true), ": value must be a number of at least 0")
+const MINUS_1_TO_1 = ValueRule(v -> real_within(v, -1, 1), " must be a number between -1 and 1")
+const ZERO_TO_1 = ValueRule(v -> real_within(v, 0, 1), " must be a number between 0 and 1")
+const AT_LEAST_1 = ValueRule(v -> real_within(v, 1, Inf; finite = true), " must be a finite number of at least 1")
+const AT_LEAST_0_1 = ValueRule(v -> real_within(v, 0.1, Inf; finite = true), " must be a finite number of at least 0.1")
+const ONE_OF_LINK_TYPES = ValueRule(v -> v in LINK_TYPES, " must be one of $(join(LINK_TYPES, ", "))")
+
+# Every id that data/assumptions.toml must hold, once each, and no other, with
+# the rule for its value. The order is that of ASSUMPTION_IDS, which decides
+# which missing id is reported first.
+const ASSUMPTION_RULES = [
+  "own_funds" => AT_LEAST_0,
+  "premium.property.gross" => AT_LEAST_0, "premium.liability.gross" => AT_LEAST_0,
+  "reinsurance.property.retention" => AT_LEAST_0, "reinsurance.property.limit" => AT_LEAST_0,
+  "reinsurance.property.premium" => AT_LEAST_0,
+  "loss.property.attritional.mean" => AT_LEAST_0, "loss.property.attritional.cv" => AT_LEAST_0,
+  "loss.property.large.frequency" => AT_LEAST_0, "loss.property.large.severity_mean" => AT_LEAST_0,
+  "loss.property.large.severity_cv" => AT_LEAST_0,
+  "loss.property.catastrophe.frequency" => AT_LEAST_0, "loss.property.catastrophe.severity_mean" => AT_LEAST_0,
+  "loss.property.catastrophe.severity_cv" => AT_LEAST_0,
+  "loss.liability.attritional.mean" => AT_LEAST_0, "loss.liability.attritional.cv" => AT_LEAST_0,
+  "loss.liability.large.frequency" => AT_LEAST_0, "loss.liability.large.severity_mean" => AT_LEAST_0,
+  "loss.liability.large.severity_cv" => AT_LEAST_0,
+  "link.type" => ONE_OF_LINK_TYPES, "link.rho" => MINUS_1_TO_1, "link.degrees_of_freedom" => AT_LEAST_0_1,
+  "economy.inflation.cv" => AT_LEAST_0,
+  "reserve.liability.tail_factor" => AT_LEAST_1,
+  "link.reserve_property.rho" => MINUS_1_TO_1, "link.reserve_liability.rho" => MINUS_1_TO_1,
+  "economy.expected_inflation" => AT_LEAST_0, "economy.yield" => AT_LEAST_0,
+  "economy.inflation.carry_over" => ZERO_TO_1,
+  "market.assets" => AT_LEAST_0, "market.duration" => AT_LEAST_0,
+  "market.yield_per_inflation" => AT_LEAST_0, "market.yield_sd" => AT_LEAST_0,
+  "credit.default_probability" => ZERO_TO_1, "credit.default_probability_stressed" => ZERO_TO_1,
+  "credit.loss_given_default" => ZERO_TO_1,
+  "operational.frequency" => AT_LEAST_0, "operational.typical_cost" => AT_LEAST_0,
+  "operational.severe_cost" => AT_LEAST_0, "operational.catastrophe_multiplier" => AT_LEAST_0,
+  "plan.property.loss_ratio" => AT_LEAST_0, "plan.liability.loss_ratio" => AT_LEAST_0,
+]
+
+# The ids, in the order above.
+const ASSUMPTION_IDS = first.(ASSUMPTION_RULES)
+
+# Each id's rule, looked up by id.
+const RULE_OF_ID = Dict(ASSUMPTION_RULES)
 
 """
     Assumptions
@@ -500,6 +531,53 @@ Base.getindex(a::Assumptions, id::AbstractString) = a.entries[id]["value"]
 # A numeric assumption as Float64.
 num(a::Assumptions, id::AbstractString) = Float64(a[id])
 
+# The list of entries in `t`, a parsed TOML file; `path` names it in the error.
+function assumption_list(t::AbstractDict, path::AbstractString)::AbstractVector
+  list = get(t, "assumption", nothing)
+  list isa AbstractVector ||
+    throw(ArgumentError("$path: no [[assumption]] tables"))
+  list
+end
+
+# Check the fields of `e`, entry `i` of the file `path`, but not its value, and
+# return its id. `taken` holds the ids of the entries before it.
+function check_entry(e, i::Integer, taken, path::AbstractString)::String
+  e isa AbstractDict || throw(ArgumentError("$path: assumption $i is not a table"))
+  for f in ASSUMPTION_FIELDS
+    haskey(e, f) || throw(ArgumentError("$path: assumption $i lacks the field $f"))
+  end
+  id = e["id"]
+  id isa String || throw(ArgumentError("$path: assumption $i has an id that is not text"))
+  id in taken && throw(ArgumentError("$path: id $id is repeated"))
+  id in ASSUMPTION_IDS || throw(ArgumentError("$path: unknown id $id"))
+  for f in ("unit", "owner", "reason", "disproof")
+    e[f] isa String || throw(ArgumentError("$path: $id: $f must be text"))
+  end
+  e["alternatives"] isa AbstractVector ||
+    throw(ArgumentError("$path: $id: alternatives must be an array"))
+  e["invented"] isa Bool || throw(ArgumentError("$path: $id: invented must be true or false"))
+  if startswith(id, "plan.")
+    get(e, "gap_reason", nothing) isa String ||
+      throw(ArgumentError("$path: $id: a plan loss ratio needs a gap_reason"))
+  end
+  id
+end
+
+# Throw an ArgumentError unless `v` is allowed as the value of the known id `id`.
+function check_value(id::AbstractString, v, path::AbstractString)
+  r = RULE_OF_ID[id]
+  r.accepts(v) || throw(ArgumentError("$path: $id$(r.problem), got $v"))
+  nothing
+end
+
+# Throw an ArgumentError naming the first id of ASSUMPTION_IDS not in `found`.
+function check_complete(found, path::AbstractString)
+  for id in ASSUMPTION_IDS
+    id in found || throw(ArgumentError("$path: id $id is missing"))
+  end
+  nothing
+end
+
 """
     load_assumptions(path) -> Assumptions
 
@@ -510,59 +588,14 @@ boolean). Plan loss ratios must also have `gap_reason`. Throws an
 unknown, or if a value has the wrong type or is out of range.
 """
 function load_assumptions(path::AbstractString)::Assumptions
-  t = TOML.parsefile(path)
-  list = get(t, "assumption", nothing)
-  list isa AbstractVector ||
-    throw(ArgumentError("$path: no [[assumption]] tables"))
+  list = assumption_list(TOML.parsefile(path), path)
   entries = Dict{String, Dict{String, Any}}()
   for (i, e) in enumerate(list)
-    e isa AbstractDict || throw(ArgumentError("$path: assumption $i is not a table"))
-    for f in ASSUMPTION_FIELDS
-      haskey(e, f) || throw(ArgumentError("$path: assumption $i lacks the field $f"))
-    end
-    id = e["id"]
-    id isa String || throw(ArgumentError("$path: assumption $i has an id that is not text"))
-    haskey(entries, id) && throw(ArgumentError("$path: id $id is repeated"))
-    id in ASSUMPTION_IDS || throw(ArgumentError("$path: unknown id $id"))
-    for f in ("unit", "owner", "reason", "disproof")
-      e[f] isa String || throw(ArgumentError("$path: $id: $f must be text"))
-    end
-    e["alternatives"] isa AbstractVector ||
-      throw(ArgumentError("$path: $id: alternatives must be an array"))
-    e["invented"] isa Bool || throw(ArgumentError("$path: $id: invented must be true or false"))
-    if startswith(id, "plan.")
-      get(e, "gap_reason", nothing) isa String ||
-        throw(ArgumentError("$path: $id: a plan loss ratio needs a gap_reason"))
-    end
-    v = e["value"]
-    if id == "link.type"
-      v in LINK_TYPES ||
-        throw(ArgumentError("$path: link.type must be one of $(join(LINK_TYPES, ", ")), got $v"))
-    elseif id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
-      (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
-        throw(ArgumentError("$path: $id must be a number between -1 and 1, got $v"))
-    elseif id in ("credit.default_probability", "credit.default_probability_stressed",
-                  "credit.loss_given_default")
-      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
-        throw(ArgumentError("$path: $id must be a number between 0 and 1, got $v"))
-    elseif id == "economy.inflation.carry_over"
-      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
-        throw(ArgumentError("$path: economy.inflation.carry_over must be a number between 0 and 1, got $v"))
-    elseif id == "reserve.liability.tail_factor"
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 1) ||
-        throw(ArgumentError("$path: reserve.liability.tail_factor must be a finite number of at least 1, got $v"))
-    elseif id == "link.degrees_of_freedom"
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0.1) ||
-        throw(ArgumentError("$path: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"))
-    else
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0) ||
-        throw(ArgumentError("$path: $id: value must be a number of at least 0, got $v"))
-    end
+    id = check_entry(e, i, keys(entries), path)
+    check_value(id, e["value"], path)
     entries[id] = Dict{String, Any}(e)
   end
-  for id in ASSUMPTION_IDS
-    haskey(entries, id) || throw(ArgumentError("$path: id $id is missing"))
-  end
+  check_complete(keys(entries), path)
   a = Assumptions(entries)
   check_operational(a; source = path)
   a

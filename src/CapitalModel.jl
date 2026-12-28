@@ -106,6 +106,12 @@ end
 
 const TOL = 1e-9
 
+# The confidence level of the model's headline figures, 99.5%. `capital_summary`
+# and `simulation_range` use it, and so do the scripts. Their output keys
+# (`var995`, `tvar995`, `allocated_tvar995_<column>` and the like) name the
+# level, so a change here means renaming them, and the scripts that read them.
+const CONFIDENCE = 0.995
+
 # Number of years in the tail, n(1 - p), snapped to a whole number when
 # floating-point error has moved it just off one (20 * (1 - 0.9) is 1.9999999999999996).
 function tail_count(n::Integer, p::Real)
@@ -452,38 +458,69 @@ end
 # Assumptions held as data (docs/capital-models.md sections 8.2 and 11.3)
 # ---------------------------------------------------------------------------
 
-# Every id that data/assumptions.toml must hold, once each, and no other.
-const ASSUMPTION_IDS = [
-  "own_funds",
-  "premium.property.gross", "premium.liability.gross",
-  "reinsurance.property.retention", "reinsurance.property.limit",
-  "reinsurance.property.premium",
-  "loss.property.attritional.mean", "loss.property.attritional.cv",
-  "loss.property.large.frequency", "loss.property.large.severity_mean",
-  "loss.property.large.severity_cv",
-  "loss.property.catastrophe.frequency", "loss.property.catastrophe.severity_mean",
-  "loss.property.catastrophe.severity_cv",
-  "loss.liability.attritional.mean", "loss.liability.attritional.cv",
-  "loss.liability.large.frequency", "loss.liability.large.severity_mean",
-  "loss.liability.large.severity_cv",
-  "link.type", "link.rho", "link.degrees_of_freedom",
-  "economy.inflation.cv",
-  "reserve.liability.tail_factor",
-  "link.reserve_property.rho", "link.reserve_liability.rho",
-  "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
-  "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
-  "credit.default_probability", "credit.default_probability_stressed",
-  "credit.loss_given_default",
-  "operational.frequency", "operational.typical_cost", "operational.severe_cost",
-  "operational.catastrophe_multiplier",
-  "plan.property.loss_ratio", "plan.liability.loss_ratio",
-]
-
 # The fields every entry must have.
 const ASSUMPTION_FIELDS = ["id", "value", "unit", "owner", "reason",
                            "alternatives", "disproof", "invented"]
 
 const LINK_TYPES = ["independent", "gaussian", "t", "comonotone", "countermonotone"]
+
+# Whether `v` is a real number, not a Bool, from `lo` to `hi` (both allowed),
+# and with `finite`, not infinite or NaN.
+function real_within(v, lo::Real, hi::Real; finite::Bool = false)::Bool
+  v isa Real && !(v isa Bool) && (!finite || isfinite(v)) && lo <= v <= hi
+end
+
+# The rule for one assumption's value: `accepts(v)` says whether `v` is allowed,
+# and `problem` is what the error says after the id, as in
+# "<path>: <id><problem>, got <v>".
+struct ValueRule
+  accepts::Function
+  problem::String
+end
+
+const AT_LEAST_0 = ValueRule(v -> real_within(v, 0, Inf; finite = true), ": value must be a number of at least 0")
+const MINUS_1_TO_1 = ValueRule(v -> real_within(v, -1, 1), " must be a number between -1 and 1")
+const ZERO_TO_1 = ValueRule(v -> real_within(v, 0, 1), " must be a number between 0 and 1")
+const AT_LEAST_1 = ValueRule(v -> real_within(v, 1, Inf; finite = true), " must be a finite number of at least 1")
+const AT_LEAST_0_1 = ValueRule(v -> real_within(v, 0.1, Inf; finite = true), " must be a finite number of at least 0.1")
+const ONE_OF_LINK_TYPES = ValueRule(v -> v in LINK_TYPES, " must be one of $(join(LINK_TYPES, ", "))")
+
+# Every id that data/assumptions.toml must hold, once each, and no other, with
+# the rule for its value. The order is that of ASSUMPTION_IDS, which decides
+# which missing id is reported first.
+const ASSUMPTION_RULES = [
+  "own_funds" => AT_LEAST_0,
+  "premium.property.gross" => AT_LEAST_0, "premium.liability.gross" => AT_LEAST_0,
+  "reinsurance.property.retention" => AT_LEAST_0, "reinsurance.property.limit" => AT_LEAST_0,
+  "reinsurance.property.premium" => AT_LEAST_0,
+  "loss.property.attritional.mean" => AT_LEAST_0, "loss.property.attritional.cv" => AT_LEAST_0,
+  "loss.property.large.frequency" => AT_LEAST_0, "loss.property.large.severity_mean" => AT_LEAST_0,
+  "loss.property.large.severity_cv" => AT_LEAST_0,
+  "loss.property.catastrophe.frequency" => AT_LEAST_0, "loss.property.catastrophe.severity_mean" => AT_LEAST_0,
+  "loss.property.catastrophe.severity_cv" => AT_LEAST_0,
+  "loss.liability.attritional.mean" => AT_LEAST_0, "loss.liability.attritional.cv" => AT_LEAST_0,
+  "loss.liability.large.frequency" => AT_LEAST_0, "loss.liability.large.severity_mean" => AT_LEAST_0,
+  "loss.liability.large.severity_cv" => AT_LEAST_0,
+  "link.type" => ONE_OF_LINK_TYPES, "link.rho" => MINUS_1_TO_1, "link.degrees_of_freedom" => AT_LEAST_0_1,
+  "economy.inflation.cv" => AT_LEAST_0,
+  "reserve.liability.tail_factor" => AT_LEAST_1,
+  "link.reserve_property.rho" => MINUS_1_TO_1, "link.reserve_liability.rho" => MINUS_1_TO_1,
+  "economy.expected_inflation" => AT_LEAST_0, "economy.yield" => AT_LEAST_0,
+  "economy.inflation.carry_over" => ZERO_TO_1,
+  "market.assets" => AT_LEAST_0, "market.duration" => AT_LEAST_0,
+  "market.yield_per_inflation" => AT_LEAST_0, "market.yield_sd" => AT_LEAST_0,
+  "credit.default_probability" => ZERO_TO_1, "credit.default_probability_stressed" => ZERO_TO_1,
+  "credit.loss_given_default" => ZERO_TO_1,
+  "operational.frequency" => AT_LEAST_0, "operational.typical_cost" => AT_LEAST_0,
+  "operational.severe_cost" => AT_LEAST_0, "operational.catastrophe_multiplier" => AT_LEAST_0,
+  "plan.property.loss_ratio" => AT_LEAST_0, "plan.liability.loss_ratio" => AT_LEAST_0,
+]
+
+# The ids, in the order above.
+const ASSUMPTION_IDS = first.(ASSUMPTION_RULES)
+
+# Each id's rule, looked up by id.
+const RULE_OF_ID = Dict(ASSUMPTION_RULES)
 
 """
     Assumptions
@@ -500,6 +537,53 @@ Base.getindex(a::Assumptions, id::AbstractString) = a.entries[id]["value"]
 # A numeric assumption as Float64.
 num(a::Assumptions, id::AbstractString) = Float64(a[id])
 
+# The list of entries in `t`, a parsed TOML file; `path` names it in the error.
+function assumption_list(t::AbstractDict, path::AbstractString)::AbstractVector
+  list = get(t, "assumption", nothing)
+  list isa AbstractVector ||
+    throw(ArgumentError("$path: no [[assumption]] tables"))
+  list
+end
+
+# Check the fields of `e`, entry `i` of the file `path`, but not its value, and
+# return its id. `taken` holds the ids of the entries before it.
+function check_entry(e, i::Integer, taken, path::AbstractString)::String
+  e isa AbstractDict || throw(ArgumentError("$path: assumption $i is not a table"))
+  for f in ASSUMPTION_FIELDS
+    haskey(e, f) || throw(ArgumentError("$path: assumption $i lacks the field $f"))
+  end
+  id = e["id"]
+  id isa String || throw(ArgumentError("$path: assumption $i has an id that is not text"))
+  id in taken && throw(ArgumentError("$path: id $id is repeated"))
+  id in ASSUMPTION_IDS || throw(ArgumentError("$path: unknown id $id"))
+  for f in ("unit", "owner", "reason", "disproof")
+    e[f] isa String || throw(ArgumentError("$path: $id: $f must be text"))
+  end
+  e["alternatives"] isa AbstractVector ||
+    throw(ArgumentError("$path: $id: alternatives must be an array"))
+  e["invented"] isa Bool || throw(ArgumentError("$path: $id: invented must be true or false"))
+  if startswith(id, "plan.")
+    get(e, "gap_reason", nothing) isa String ||
+      throw(ArgumentError("$path: $id: a plan loss ratio needs a gap_reason"))
+  end
+  id
+end
+
+# Throw an ArgumentError unless `v` is allowed as the value of the known id `id`.
+function check_value(id::AbstractString, v, path::AbstractString)
+  r = RULE_OF_ID[id]
+  r.accepts(v) || throw(ArgumentError("$path: $id$(r.problem), got $v"))
+  nothing
+end
+
+# Throw an ArgumentError naming the first id of ASSUMPTION_IDS not in `found`.
+function check_complete(found, path::AbstractString)
+  for id in ASSUMPTION_IDS
+    id in found || throw(ArgumentError("$path: id $id is missing"))
+  end
+  nothing
+end
+
 """
     load_assumptions(path) -> Assumptions
 
@@ -510,59 +594,14 @@ boolean). Plan loss ratios must also have `gap_reason`. Throws an
 unknown, or if a value has the wrong type or is out of range.
 """
 function load_assumptions(path::AbstractString)::Assumptions
-  t = TOML.parsefile(path)
-  list = get(t, "assumption", nothing)
-  list isa AbstractVector ||
-    throw(ArgumentError("$path: no [[assumption]] tables"))
+  list = assumption_list(TOML.parsefile(path), path)
   entries = Dict{String, Dict{String, Any}}()
   for (i, e) in enumerate(list)
-    e isa AbstractDict || throw(ArgumentError("$path: assumption $i is not a table"))
-    for f in ASSUMPTION_FIELDS
-      haskey(e, f) || throw(ArgumentError("$path: assumption $i lacks the field $f"))
-    end
-    id = e["id"]
-    id isa String || throw(ArgumentError("$path: assumption $i has an id that is not text"))
-    haskey(entries, id) && throw(ArgumentError("$path: id $id is repeated"))
-    id in ASSUMPTION_IDS || throw(ArgumentError("$path: unknown id $id"))
-    for f in ("unit", "owner", "reason", "disproof")
-      e[f] isa String || throw(ArgumentError("$path: $id: $f must be text"))
-    end
-    e["alternatives"] isa AbstractVector ||
-      throw(ArgumentError("$path: $id: alternatives must be an array"))
-    e["invented"] isa Bool || throw(ArgumentError("$path: $id: invented must be true or false"))
-    if startswith(id, "plan.")
-      get(e, "gap_reason", nothing) isa String ||
-        throw(ArgumentError("$path: $id: a plan loss ratio needs a gap_reason"))
-    end
-    v = e["value"]
-    if id == "link.type"
-      v in LINK_TYPES ||
-        throw(ArgumentError("$path: link.type must be one of $(join(LINK_TYPES, ", ")), got $v"))
-    elseif id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
-      (v isa Real && !(v isa Bool) && -1 <= v <= 1) ||
-        throw(ArgumentError("$path: $id must be a number between -1 and 1, got $v"))
-    elseif id in ("credit.default_probability", "credit.default_probability_stressed",
-                  "credit.loss_given_default")
-      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
-        throw(ArgumentError("$path: $id must be a number between 0 and 1, got $v"))
-    elseif id == "economy.inflation.carry_over"
-      (v isa Real && !(v isa Bool) && 0 <= v <= 1) ||
-        throw(ArgumentError("$path: economy.inflation.carry_over must be a number between 0 and 1, got $v"))
-    elseif id == "reserve.liability.tail_factor"
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 1) ||
-        throw(ArgumentError("$path: reserve.liability.tail_factor must be a finite number of at least 1, got $v"))
-    elseif id == "link.degrees_of_freedom"
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0.1) ||
-        throw(ArgumentError("$path: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"))
-    else
-      (v isa Real && !(v isa Bool) && isfinite(v) && v >= 0) ||
-        throw(ArgumentError("$path: $id: value must be a number of at least 0, got $v"))
-    end
+    id = check_entry(e, i, keys(entries), path)
+    check_value(id, e["value"], path)
     entries[id] = Dict{String, Any}(e)
   end
-  for id in ASSUMPTION_IDS
-    haskey(entries, id) || throw(ArgumentError("$path: id $id is missing"))
-  end
+  check_complete(keys(entries), path)
   a = Assumptions(entries)
   check_operational(a; source = path)
   a
@@ -592,6 +631,22 @@ function loss_ratios(a::Assumptions)
   premium = [num(a, "premium.property.gross"), num(a, "premium.liability.gross")]
   (plan = [num(a, "plan.property.loss_ratio"), num(a, "plan.liability.loss_ratio")],
    model = expected_gross_losses(a) ./ premium)
+end
+
+# ---------------------------------------------------------------------------
+# Splitting a run over tasks
+# ---------------------------------------------------------------------------
+
+# Run `fill!(rows)` over 1:n in `ntasks` tasks of consecutive rows, and wait
+# for them all: task k takes rows div(n (k - 1), ntasks) + 1 to div(n k, ntasks),
+# so every row goes to exactly one task, and a task may get none. The one
+# place that spawns tasks.
+function in_tasks(fill!::Function, n::Integer, ntasks::Integer)
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  bounds = [div(n * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  nothing
 end
 
 # ---------------------------------------------------------------------------
@@ -668,10 +723,7 @@ function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
       lrg[i, 2] = compound(loss_rng(seed, "liability", "large", i), ln, ls)
     end
   end
-  # Consecutive blocks of years, one per task; every row is written by one task.
-  bounds = [div(years * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   Losses(["property", "liability"], att, lrg, cats)
 end
 
@@ -706,9 +758,7 @@ function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
       f[i] = rand(inflation_rng(seed, i), d)
     end
   end
-  bounds = [div(years * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   f
 end
 
@@ -730,6 +780,17 @@ end
 # Reserves in the model: link, inflate, value (docs/capital-models.md section 6.4)
 # ---------------------------------------------------------------------------
 
+# The running inflation factor of payment year `t`, from `m`, year t - 1's
+# (1 for t = 1): m (1 + s c^(t - 1)), with the year's surprise `s` and the
+# carry-over `c`. Year t's factor is so (1 + s)(1 + s c)...(1 + s c^(t - 1)),
+# for old claims (`discounted_value`) and new business (`new_business_excess`) alike.
+carried(m::Float64, s::Float64, c::Float64, t::Integer) = m * (1 + s * c^(t - 1))
+
+# The yearly multiplier of a payment's value: (1 + expected inflation) /
+# (1 + `yield`), by default the assumed `economy.yield`.
+discount_multiplier(a::Assumptions, yield::Real = num(a, "economy.yield")) =
+  (1 + num(a, "economy.expected_inflation")) / (1 + yield)
+
 # The value of `payments` (year t's falling mid-year t) with yearly multiplier
 # `g` = (1 + expected inflation) / (1 + yield), a surprise `s` and a carry-over
 # `c`: year t's payment is multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)).
@@ -737,7 +798,7 @@ function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float
   m = 1.0
   v = 0.0
   for (t, x) in enumerate(payments)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     v += x * m * g^(t - 0.5)
   end
   v
@@ -752,7 +813,7 @@ function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float
   m = 1.0
   v = 0.0
   for (t, x) in enumerate(payments)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     v += x * m * (t == 1 ? g^0.5 : g * h^(t - 1.5))
   end
   v
@@ -763,7 +824,7 @@ end
 function moved_multiplier(a::Assumptions, dy::Real)
   y = num(a, "economy.yield") + dy / 100
   y > -1 || throw(ArgumentError("the yield after a change of $dy points must be above -100%, got $(100y)%"))
-  (1 + num(a, "economy.expected_inflation")) / (1 + y)
+  discount_multiplier(a, y)
 end
 
 """
@@ -789,7 +850,7 @@ Throws an `ArgumentError` for a surprise of -1 or less, or a new yield of
 function value_payments(a::Assumptions, payments::AbstractVector{<:Real}; surprise::Real = 0.0,
                         yield_change::Real = 0.0)
   surprise > -1 || throw(ArgumentError("surprise must be above -1, got $surprise"))
-  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  g = discount_multiplier(a)
   c = num(a, "economy.inflation.carry_over")
   yield_change == 0 && return discounted_value(payments, Float64(surprise), g, c)
   discounted_value(payments, Float64(surprise), g, c, moved_multiplier(a, yield_change))
@@ -828,9 +889,7 @@ function yield_changes(a::Assumptions, f; years::Integer, seed::Integer,
       dy[i] = k * 100 * s + sd * randn(yield_rng(seed, i))
     end
   end
-  bounds = [div(years * j, ntasks) for j in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[j] + 1):bounds[j + 1]) for j in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   dy
 end
 
@@ -881,9 +940,7 @@ function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
       out[i] = failed ? lgd * recoveries[i] : 0.0
     end
   end
-  bounds = [div(n * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, n, ntasks)
   out
 end
 
@@ -942,9 +999,7 @@ function operational_losses(a::Assumptions, catastrophe::AbstractVector{<:Real};
       out[i] = compound(operational_rng(seed, i), catastrophe[i] > 0 ? strained : calm, cost)
     end
   end
-  bounds = [div(n * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, n, ntasks)
   out
 end
 
@@ -970,7 +1025,7 @@ reserve_link_rng(seed, class) =
 function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
                          seed::Integer, ntasks::Integer, dy = nothing, reserves)
   r = reserves
-  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  g = discount_multiplier(a)
   c = num(a, "economy.inflation.carry_over")
   out = zeros(years, 2)
   h = dy === nothing ? nothing : [moved_multiplier(a, d) for d in dy]
@@ -1087,7 +1142,7 @@ function new_business_excess(w::AbstractVector{<:Real}, s::Float64, c::Float64)
   m = 1.0
   e = 0.0
   for (t, x) in enumerate(w)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     e += x * (m - 1)
   end
   e
@@ -1116,9 +1171,10 @@ unknown name in `without` throws an `ArgumentError`.
 
 Unless `"reserve"` is in `without`, two more columns follow the classes, named
 `reserve_property` and `reserve_liability`. Each holds the one-year loss on
-that class's reserves: the start-of-year value (`value_payments`) of the
-`simulate_reserve` row, less the value of the expected payments. Each row is
-linked to its class's gross loss before inflation by a Gaussian link of
+that class's reserves: the start-of-year value of the `simulate_reserve` row,
+less that of the expected payments, each valued as `value_payments` values
+payments (by `discounted_value`, with the same multiplier and carry-over).
+Each row is linked to its class's gross loss before inflation by a Gaussian link of
 `link.reserve_<class>.rho`, then valued with that year's inflation surprise
 (`factor - 1`). Old claims have no cover, so gross equals net.
 
@@ -1251,7 +1307,7 @@ order of `y.classes`, and the plan's and the model's loss ratios by class.
 premium is the sum over the columns present.
 """
 function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
-  p = 0.995
+  p = CONFIDENCE
   premiums = column_premiums(a, y.classes; cover = cover)
   total = vec(sum(y.net; dims = 2))
   al = allocated_capital(y.net, premiums, p)
@@ -1329,7 +1385,7 @@ function simulation_range(a::Assumptions; years::Integer, seed::Integer,
                           reserves = load_reserves(a))
   batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
   check_without(without)
-  p = 0.995
+  p = CONFIDENCE
   vs = Float64[]
   ts = Float64[]
   for s in seed:(seed + batches - 1)

@@ -101,15 +101,15 @@ function model_rows(years, seed)
                   without = copy(CapitalModel.RISKS))
     @assert y.classes == ["property", "liability"]
     total = vec(sum(y.net; dims = 2))
-    for (measure, p) in (("tvar90", 0.9), ("tvar995", 0.995))
+    for (measure, p) in (("tvar90", 0.9), ("tvar995", CapitalModel.CONFIDENCE))
       push!(out, row(spec, measure, required_capital(total, sum(premiums), p),
                      allocated_capital(y.net, premiums, p),
                      [tail_value_at_risk(y.net[:, j], p) for j in 1:2]))
     end
     push!(out, row(spec, "var995",
-                   required_capital(total, sum(premiums), 0.995; measure = :var),
-                   allocated_var_capital(y.net, premiums, 0.995),
-                   [value_at_risk(y.net[:, j], 0.995) for j in 1:2]))
+                   required_capital(total, sum(premiums), CapitalModel.CONFIDENCE; measure = :var),
+                   allocated_var_capital(y.net, premiums, CapitalModel.CONFIDENCE),
+                   [value_at_risk(y.net[:, j], CapitalModel.CONFIDENCE) for j in 1:2]))
   end
   out
 end

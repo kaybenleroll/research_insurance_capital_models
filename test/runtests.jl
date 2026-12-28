@@ -1290,3 +1290,426 @@ end
     @test isempty(r.out)
   end
 end
+
+# ---------------------------------------------------------------------------
+# Input checks (#81): each broken input breaks one rule, and the message is checked
+# ---------------------------------------------------------------------------
+
+@testset "load_assumptions says what is wrong" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  # A copy of the assumptions file with its list of entries changed by `f!`.
+  function changed(f!)
+    local d = TOML.parsefile(path)
+    f!(d["assumption"])
+    local p = tempname()
+    open(io -> TOML.print(io, d), p, "w")
+    p
+  end
+  # The copy's path and the message load_assumptions refuses it with.
+  said(f!) = (local p = changed(f!); (p, refusal(() -> load_assumptions(p))))
+  entry(e, id) = only(filter(x -> x["id"] == id, e))
+  set(id, v) = e -> (entry(e, id)["value"] = v)
+  # No list of tables
+  for text in ("x = 1\n", "assumption = 1\n")
+    p = tempname(); write(p, text)
+    @test refusal(() -> load_assumptions(p)) == "$p: no [[assumption]] tables"
+  end
+  # One entry broken, in each way
+  p, m = said(e -> (e[2] = 1)); @test m == "$p: assumption 2 is not a table"
+  p, m = said(e -> delete!(e[2], "owner")); @test m == "$p: assumption 2 lacks the field owner"
+  p, m = said(e -> (e[3]["id"] = 7)); @test m == "$p: assumption 3 has an id that is not text"
+  p, m = said(e -> push!(e, copy(e[1]))); @test m == "$p: id own_funds is repeated"
+  p, m = said(e -> push!(e, merge(copy(e[1]), Dict("id" => "own_fund")))); @test m == "$p: unknown id own_fund"
+  for f in ("unit", "owner", "reason", "disproof")
+    p, m = said(e -> (e[1][f] = 7)); @test m == "$p: own_funds: $f must be text"
+  end
+  p, m = said(e -> (e[1]["alternatives"] = "none")); @test m == "$p: own_funds: alternatives must be an array"
+  p, m = said(e -> (e[1]["invented"] = "yes")); @test m == "$p: own_funds: invented must be true or false"
+  p, m = said(e -> delete!(entry(e, "plan.property.loss_ratio"), "gap_reason"))
+  @test m == "$p: plan.property.loss_ratio: a plan loss ratio needs a gap_reason"
+  p, m = said(e -> deleteat!(e, 1)); @test m == "$p: id own_funds is missing"
+  # The value rules, each id's own
+  for v in (-1, true, Inf, "60")
+    p, m = said(set("own_funds", v)); @test m == "$p: own_funds: value must be a number of at least 0, got $v"
+  end
+  p, m = said(set("link.type", "clayton"))
+  @test m == "$p: link.type must be one of independent, gaussian, t, comonotone, countermonotone, got clayton"
+  for id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho"), v in (1.5, -1.5, true)
+    p, m = said(set(id, v)); @test m == "$p: $id must be a number between -1 and 1, got $v"
+  end
+  for id in ("credit.default_probability", "credit.default_probability_stressed", "credit.loss_given_default"),
+      v in (1.5, -0.1, true)
+    p, m = said(set(id, v)); @test m == "$p: $id must be a number between 0 and 1, got $v"
+  end
+  for v in (-0.1, 1.1, true)
+    p, m = said(set("economy.inflation.carry_over", v))
+    @test m == "$p: economy.inflation.carry_over must be a number between 0 and 1, got $v"
+  end
+  for v in (0.99, Inf, true)
+    p, m = said(set("reserve.liability.tail_factor", v))
+    @test m == "$p: reserve.liability.tail_factor must be a finite number of at least 1, got $v"
+  end
+  for v in (0, 0.09, Inf, true)
+    p, m = said(set("link.degrees_of_freedom", v))
+    @test m == "$p: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"
+  end
+  # The operational costs, checked once every value has passed its own rule
+  p, m = said(set("operational.typical_cost", 0)); @test m == "$p: operational.typical_cost must be above 0, got 0.0"
+  p, m = said(set("operational.severe_cost", 3))
+  @test m == "$p: operational.severe_cost (3.0) must be above operational.typical_cost (3.0)"
+  # The bounds themselves are allowed
+  for (id, v) in ("link.rho" => -1, "link.reserve_liability.rho" => 1, "credit.loss_given_default" => 0,
+                  "credit.default_probability_stressed" => 1, "economy.inflation.carry_over" => 0,
+                  "economy.inflation.carry_over" => 1, "reserve.liability.tail_factor" => 1,
+                  "link.degrees_of_freedom" => 0.1, "own_funds" => 0)
+    @test load_assumptions(changed(set(id, v)))[id] == v
+  end
+end
+
+@testset "read_years refuses a bad layout" begin
+  mktempdir() do d
+    p = joinpath(d, "y.csv")
+    for text in ("", "\n\n")
+      write(p, text); @test refusal(() -> read_years(p)) == "$p is empty"
+    end
+    for text in ("yr,a_gross,a_net\n1,5,4\n", "year,a_gross\n1,5\n", "year\n1\n")
+      write(p, text)
+      @test refusal(() -> read_years(p)) == "$p: header must be year followed by <class>_gross, <class>_net pairs"
+    end
+    write(p, "year,a_gross,a_nett\n1,5,4\n")
+    @test refusal(() -> read_years(p)) == "$p: columns 2 and 3 must end in _gross and _net"
+    write(p, "year,a_gross,a_net,b_net,b_gross\n1,5,4,3,3\n")
+    @test refusal(() -> read_years(p)) == "$p: columns 4 and 5 must end in _gross and _net"
+    write(p, "year,a_gross,b_net\n1,5,4\n")
+    @test refusal(() -> read_years(p)) == "$p: columns 2 and 3 must name the same class"
+    write(p, "year,a_gross,a_net\n1,5,4\n2,5\n")
+    @test refusal(() -> read_years(p)) == "$p: line 3 has 2 fields, expected 3"
+    write(p, "year,a_gross,a_net\n1,5,4,3\n")
+    @test refusal(() -> read_years(p)) == "$p: line 2 has 4 fields, expected 3"
+  end
+end
+
+@testset "value_at_risk, tail_value_at_risk and allocated_capital refuse bad input" begin
+  for p in (0, 1, -0.5, 1.5)
+    @test refusal(() -> value_at_risk([1.0, 2.0], p)) == "p must lie strictly between 0 and 1, got $p"
+  end
+  @test refusal(() -> value_at_risk(Float64[], 0.5)) == "need at least one value"
+  @test refusal(() -> tail_value_at_risk(Float64[], 0.5)) == "need at least one value"
+  for premiums in ([1.0], [1.0, 2.0, 3.0])
+    @test refusal(() -> allocated_capital(ones(4, 2), premiums, 0.5)) == "need one premium per class"
+  end
+end
+
+@testset "read_triangle and read_rates refuse a bad layout" begin
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    for text in ("", "# a comment\n\n")
+      write(p, text); @test refusal(() -> read_triangle(p)) == "$p is empty"
+    end
+    write(p, "year,paid_1,paid_2\n2000,1,2\n2001,1,\n")
+    @test refusal(() -> read_triangle(p)) == "$p: the header must start with origin_year"
+    rates(q) = CapitalModel.read_rates(q)
+    for text in ("", "# a comment\n", "year,rate\n2000,0.1\n", "calendar_year,rate,note\n2000,0.1,x\n")
+      write(p, text); @test refusal(() -> rates(p)) == "$p: the header must be calendar_year,rate"
+    end
+    write(p, "calendar_year,rate\n2000,0.1,5\n")
+    @test refusal(() -> rates(p)) == "$p: line 2 has 3 fields, expected 2"
+  end
+end
+
+@testset "a triangle needs two origin years, and the bootstrap needs scatter" begin
+  @test refusal(() -> Triangle(fill(1.0, 1, 1))) == "a triangle needs at least two origin years, got 1"
+  # Every development factor exactly 2: no residual to resample
+  flat = Triangle(tri([[1, 2, 4, 8], [3, 6, 12], [5, 10], [7]]))
+  @test refusal(() -> simulate_reserve(flat; years = 3, seed = 1, name = "x")) == "the triangle has no scatter to resample"
+  @test refusal(() -> simulate_ultimate(flat; years = 3, seed = 1, name = "x")) == "the triangle has no scatter to resample"
+end
+
+@testset "negative sizes are refused" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  tl = load_reserves(a).liability
+  M = CapitalModel
+  @test refusal(() -> M.yield_changes(a, nothing; years = -1, seed = 1)) == "years must be at least 0, got -1"
+  for k in (0, -1)
+    msg = "ntasks must be at least 1, got $k"
+    @test refusal(() -> M.yield_changes(a, nothing; years = 3, seed = 1, ntasks = k)) == msg
+    @test refusal(() -> M.default_losses(a, [1.0], [1.0]; seed = 1, ntasks = k)) == msg
+    @test refusal(() -> M.operational_losses(a, [1.0]; seed = 1, ntasks = k)) == msg
+    @test refusal(() -> simulate_losses(a; years = 3, seed = 1, ntasks = k)) == msg
+    @test refusal(() -> inflation_factors(a; years = 3, seed = 1, ntasks = k)) == msg
+    @test refusal(() -> simulate_reserve(tl; years = 3, seed = 1, name = "x", ntasks = k)) == msg
+    @test refusal(() -> simulate_ultimate(tl; years = 3, seed = 1, name = "x", ntasks = k)) == msg
+  end
+  @test refusal(() -> link_scores(Independent(), -1; seed = 1)) == "n must be at least 0, got -1"
+  @test refusal(() -> M.fixed(1.5, -1)) == "digits must be at least 0"
+end
+
+@testset "link_years takes equal years in row order" begin
+  # Of two equal losses, the one in the earlier row counts as the smaller.
+  # Equal property losses in rows 1 and 2: ranks 1, 2, 3 by row.
+  a = Years(["a", "b"], [1.0 10; 1 20; 2 30], [1.0 10; 1 20; 2 30])
+  @test link_years(a, Comonotone(); seed = 1).gross[:, 2] == [10, 20, 30]
+  @test link_years(a, Countermonotone(); seed = 1).gross[:, 2] == [30, 20, 10]
+  # Equal liability gross losses in rows 1 and 2, told apart by their net
+  b = Years(["a", "b"], [1.0 5; 2 5; 3 7], [1.0 1; 2 2; 3 3])
+  @test link_years(b, Comonotone(); seed = 1).net[:, 2] == [1, 2, 3]
+  @test link_years(b, Countermonotone(); seed = 1).net[:, 2] == [3, 2, 1]
+end
+
+@testset "the error formulas on four origin years" begin
+  t3 = Triangle(tri([[100, 200, 300], [100, 220], [100]]))
+  @test refusal(() -> mack_errors(t3)) == "the error formulas need at least four origin years, got 3"
+  @test refusal(() -> merz_wuthrich_errors(t3)) == "the error formulas need at least four origin years, got 3"
+  # Worked by hand: f = (600/300, 652/420, 330/300) = (2, 163/105, 11/10);
+  # sigma^2_1 = (100(2 - 2)^2 + 100(2.2 - 2)^2 + 100(1.8 - 2)^2) / 2 = 4,
+  # sigma^2_2 = 200(1.5 - 163/105)^2 + 220(1.6 - 163/105)^2 = 22/21,
+  # sigma^2_3 = min((22/21)^2 / 4, 4, 22/21) = 121/441.
+  t4 = Triangle(tri([[100, 200, 300, 330], [100, 220, 352], [100, 180], [100]]))
+  f, s, s2 = CapitalModel.mack_parameters(t4)
+  @test f ≈ [2, 163 / 105, 11 / 10] rtol = 1e-12
+  @test s == [300, 420, 300]
+  @test s2 ≈ [4, 22 / 21, 121 / 441] rtol = 1e-12
+  m = mack_errors(t4)
+  @test m.by_year[1] == 0
+  @test m.by_year ≈ sqrt.([0, 6942496 / 33075, 85362596 / 180075, 30671293444 / 14586075]) rtol = 1e-10
+  @test m.total ≈ sqrt(51671750944 / 14586075) rtol = 1e-10
+  w = merz_wuthrich_errors(t4)
+  @test w.by_year ≈ sqrt.([0, 6942496 / 33075, 65639596 / 180075, 23906498044 / 14586075]) rtol = 1e-10
+  @test w.total ≈ sqrt(42244350544 / 14586075) rtol = 1e-10
+end
+
+# ---------------------------------------------------------------------------
+# The steps of load_assumptions (#75), each on values in memory
+# ---------------------------------------------------------------------------
+
+@testset "each assumption id has its own rule" begin
+  M = CapitalModel
+  # The ids and their order, as before the rules were tabled
+  @test M.ASSUMPTION_IDS == [
+    "own_funds", "premium.property.gross", "premium.liability.gross",
+    "reinsurance.property.retention", "reinsurance.property.limit", "reinsurance.property.premium",
+    "loss.property.attritional.mean", "loss.property.attritional.cv",
+    "loss.property.large.frequency", "loss.property.large.severity_mean", "loss.property.large.severity_cv",
+    "loss.property.catastrophe.frequency", "loss.property.catastrophe.severity_mean",
+    "loss.property.catastrophe.severity_cv",
+    "loss.liability.attritional.mean", "loss.liability.attritional.cv",
+    "loss.liability.large.frequency", "loss.liability.large.severity_mean", "loss.liability.large.severity_cv",
+    "link.type", "link.rho", "link.degrees_of_freedom", "economy.inflation.cv",
+    "reserve.liability.tail_factor", "link.reserve_property.rho", "link.reserve_liability.rho",
+    "economy.expected_inflation", "economy.yield", "economy.inflation.carry_over",
+    "market.assets", "market.duration", "market.yield_per_inflation", "market.yield_sd",
+    "credit.default_probability", "credit.default_probability_stressed", "credit.loss_given_default",
+    "operational.frequency", "operational.typical_cost", "operational.severe_cost",
+    "operational.catastrophe_multiplier", "plan.property.loss_ratio", "plan.liability.loss_ratio"]
+  @test allunique(M.ASSUMPTION_IDS)
+  @test all(id -> haskey(M.RULE_OF_ID, id), M.ASSUMPTION_IDS) && length(M.RULE_OF_ID) == 42
+end
+
+@testset "real_within" begin
+  rw = CapitalModel.real_within
+  @test rw(0, 0, 1) && rw(1, 0, 1) && rw(0.5, 0, 1) && rw(-1, -1, 1)
+  @test !rw(-0.1, 0, 1) && !rw(1.1, 0, 1)
+  @test !rw(true, 0, 1) && !rw(false, 0, 1)          # a Bool is not a number here
+  @test !rw("0.5", 0, 1) && !rw(nothing, 0, 1) && !rw(Any[], 0, 1)
+  @test !rw(NaN, 0, 1) && !rw(NaN, -Inf, Inf)
+  @test rw(Inf, 0, Inf) && !rw(Inf, 0, Inf; finite = true)
+  @test rw(1e300, 0, Inf; finite = true) && !rw(-Inf, -Inf, 0; finite = true)
+  @test rw(0.1, 0.1, Inf; finite = true) && !rw(0.09, 0.1, Inf; finite = true)
+end
+
+@testset "assumption_list" begin
+  al(d) = CapitalModel.assumption_list(d, "f.toml")
+  l = Any[Dict("id" => "own_funds")]
+  @test al(Dict("assumption" => l)) === l
+  @test al(Dict("assumption" => Any[])) == Any[]
+  for d in (Dict("x" => 1), Dict("assumption" => 1), Dict("assumption" => Dict("id" => "own_funds")))
+    @test refusal(() -> al(d)) == "f.toml: no [[assumption]] tables"
+  end
+end
+
+@testset "check_entry" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  list = TOML.parsefile(path)["assumption"]
+  good = list[1]                                     # own_funds
+  plan = only(filter(e -> e["id"] == "plan.property.loss_ratio", list))
+  ce(e, taken = String[]) = CapitalModel.check_entry(e, 4, taken, "f.toml")
+  with(e, f, v) = merge(e, Dict(f => v))
+  without(e, f) = (local c = copy(e); delete!(c, f); c)
+  @test ce(good) == "own_funds"
+  @test ce(plan) == "plan.property.loss_ratio"
+  @test ce(with(good, "value", "anything")) == "own_funds"     # the value is not checked here
+  @test ce(good, ["link.rho"]) == "own_funds"
+  @test refusal(() -> ce(1)) == "f.toml: assumption 4 is not a table"
+  for f in ("id", "value", "unit", "owner", "reason", "alternatives", "disproof", "invented")
+    @test refusal(() -> ce(without(good, f))) == "f.toml: assumption 4 lacks the field $f"
+  end
+  @test refusal(() -> ce(with(good, "id", 7))) == "f.toml: assumption 4 has an id that is not text"
+  @test refusal(() -> ce(good, ["own_funds"])) == "f.toml: id own_funds is repeated"
+  @test refusal(() -> ce(with(good, "id", "own_fund"))) == "f.toml: unknown id own_fund"
+  for f in ("unit", "owner", "reason", "disproof")
+    @test refusal(() -> ce(with(good, f, 7))) == "f.toml: own_funds: $f must be text"
+  end
+  @test refusal(() -> ce(with(good, "alternatives", "none"))) == "f.toml: own_funds: alternatives must be an array"
+  @test refusal(() -> ce(with(good, "invented", "yes"))) == "f.toml: own_funds: invented must be true or false"
+  @test refusal(() -> ce(without(plan, "gap_reason"))) == "f.toml: plan.property.loss_ratio: a plan loss ratio needs a gap_reason"
+  @test refusal(() -> ce(with(plan, "gap_reason", 7))) == "f.toml: plan.property.loss_ratio: a plan loss ratio needs a gap_reason"
+  # Several faults: the first in the order of the checks is reported
+  @test refusal(() -> ce(with(without(good, "owner"), "id", 7))) == "f.toml: assumption 4 lacks the field owner"
+  @test refusal(() -> ce(with(with(good, "unit", 1), "invented", "no"), ["own_funds"])) == "f.toml: id own_funds is repeated"
+  @test refusal(() -> ce(with(with(good, "unit", 1), "invented", "no"))) == "f.toml: own_funds: unit must be text"
+end
+
+@testset "check_value" begin
+  cv(id, v) = CapitalModel.check_value(id, v, "f.toml")
+  ok(id, v) = cv(id, v) === nothing
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  # Every id accepts its value in the data file
+  @test all(id -> ok(id, a[id]), CapitalModel.ASSUMPTION_IDS)
+  for id in ("own_funds", "economy.yield", "plan.liability.loss_ratio")
+    @test ok(id, 0) && ok(id, 1e6)
+    for v in (-1, -0.5, true, Inf, NaN, "1")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id: value must be a number of at least 0, got $v"
+    end
+  end
+  for id in ("link.rho", "link.reserve_property.rho", "link.reserve_liability.rho")
+    @test ok(id, -1) && ok(id, 1) && ok(id, 0.25)
+    for v in (-1.5, 1.5, true, NaN, "0")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id must be a number between -1 and 1, got $v"
+    end
+  end
+  for id in ("credit.default_probability", "credit.default_probability_stressed",
+             "credit.loss_given_default", "economy.inflation.carry_over")
+    @test ok(id, 0) && ok(id, 1) && ok(id, 0.5)
+    for v in (-0.1, 1.1, false, NaN, "0.5")
+      @test refusal(() -> cv(id, v)) == "f.toml: $id must be a number between 0 and 1, got $v"
+    end
+  end
+  @test ok("reserve.liability.tail_factor", 1) && ok("reserve.liability.tail_factor", 1.5)
+  for v in (0.99, Inf, true, "1.01")
+    @test refusal(() -> cv("reserve.liability.tail_factor", v)) ==
+          "f.toml: reserve.liability.tail_factor must be a finite number of at least 1, got $v"
+  end
+  @test ok("link.degrees_of_freedom", 0.1) && ok("link.degrees_of_freedom", 5)
+  for v in (0, 0.09, Inf, true)
+    @test refusal(() -> cv("link.degrees_of_freedom", v)) ==
+          "f.toml: link.degrees_of_freedom must be a finite number of at least 0.1, got $v"
+  end
+  for v in ("independent", "gaussian", "t", "comonotone", "countermonotone")
+    @test ok("link.type", v)
+  end
+  for v in ("clayton", "T", 1, true)
+    @test refusal(() -> cv("link.type", v)) ==
+          "f.toml: link.type must be one of independent, gaussian, t, comonotone, countermonotone, got $v"
+  end
+end
+
+@testset "check_complete" begin
+  ids = CapitalModel.ASSUMPTION_IDS
+  cc(found) = CapitalModel.check_complete(found, "f.toml")
+  @test cc(ids) === nothing
+  @test cc(Set(reverse(ids))) === nothing
+  @test cc([ids; "extra"]) === nothing
+  @test refusal(() -> cc(ids[2:end])) == "f.toml: id own_funds is missing"
+  # The first missing id in the order of ASSUMPTION_IDS is named
+  @test refusal(() -> cc(filter(!in(("market.assets", "link.rho")), ids))) == "f.toml: id link.rho is missing"
+  @test refusal(() -> cc(String[])) == "f.toml: id own_funds is missing"
+end
+
+@testset "load_assumptions reports the first fault" begin
+  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
+  function said(f!)
+    local d = TOML.parsefile(path)
+    f!(d["assumption"])
+    local p = tempname()
+    open(io -> TOML.print(io, d), p, "w")
+    (p, refusal(() -> load_assumptions(p)))
+  end
+  # A bad value in one entry comes before a missing field in the next
+  p, m = said(e -> (e[3]["value"] = -7; delete!(e[4], "owner")))
+  @test m == "$p: premium.liability.gross: value must be a number of at least 0, got -7"
+  # Within an entry, its fields come before its value
+  p, m = said(e -> (e[3]["unit"] = 1; e[3]["value"] = true))
+  @test m == "$p: premium.liability.gross: unit must be text"
+  # A fault in an entry comes before a missing id
+  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "loss.property.attritional.mean", e))["value"] = -7))
+  @test m == "$p: loss.property.attritional.mean: value must be a number of at least 0, got -7"
+  # Missing ids come before the operational costs
+  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "operational.typical_cost", e))["value"] = 0))
+  @test m == "$p: id own_funds is missing"
+end
+
+# ---------------------------------------------------------------------------
+# One place splits a run into tasks (#76)
+# ---------------------------------------------------------------------------
+
+@testset "in_tasks" begin
+  for (n, k) in ((0, 1), (0, 3), (1, 4), (10, 1), (10, 3), (10, 10), (3, 7), (1000, 4))
+    hits = zeros(Int, n)
+    got = UnitRange{Int}[]
+    lk = ReentrantLock()
+    CapitalModel.in_tasks(n, k) do rows
+      lock(() -> push!(got, rows), lk)
+      for i in rows
+        hits[i] += 1
+      end
+    end
+    @test all(==(1), hits)                               # every row once
+    @test sort(got; by = r -> (first(r), last(r))) == [(div(n * (j - 1), k) + 1):div(n * j, k) for j in 1:k]
+  end
+  for k in (0, -1)
+    @test refusal(() -> CapitalModel.in_tasks(rows -> nothing, 5, k)) == "ntasks must be at least 1, got $k"
+  end
+end
+
+@testset "the simulate functions split the same way" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  tl = load_reserves(a).liability
+  M = CapitalModel
+  function draws(k)
+    l = simulate_losses(a; years = 50, seed = 3, ntasks = k)
+    f = inflation_factors(a; years = 50, seed = 3, ntasks = k)
+    c = l.catastrophe[:, 1]
+    (l.attritional, l.large, l.catastrophe, f,
+     M.yield_changes(a, f; years = 50, seed = 3, ntasks = k),
+     M.default_losses(a, c, c; seed = 3, ntasks = k),
+     M.operational_losses(a, c; seed = 3, ntasks = k),
+     simulate_reserve(tl; years = 50, seed = 3, name = "liability", ntasks = k),
+     simulate_ultimate(tl; years = 50, seed = 3, name = "liability", ntasks = k))
+  end
+  x = draws(1)
+  for k in (2, 7, 64)
+    @test draws(k) == x
+  end
+end
+
+# ---------------------------------------------------------------------------
+# The confidence level, the discount multiplier and the carry-over, once each (#77)
+# ---------------------------------------------------------------------------
+
+@testset "confidence level, discount multiplier and carry-over" begin
+  M = CapitalModel
+  @test M.CONFIDENCE === 0.995
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  yr = run_model(a; years = 400, seed = 2, without = copy(M.RISKS))
+  total = vec(sum(yr.net; dims = 2))
+  s = Dict(M.capital_summary(a, yr))
+  @test s["var995"] == value_at_risk(total, M.CONFIDENCE)
+  @test s["tvar995"] == tail_value_at_risk(total, M.CONFIDENCE)
+  # The discount multiplier: (1 + expected inflation) / (1 + yield)
+  b = deepcopy(a)
+  b.entries["economy.expected_inflation"]["value"] = 0.03
+  b.entries["economy.yield"]["value"] = 0.05
+  @test M.discount_multiplier(b) == 1.03 / 1.05
+  @test M.discount_multiplier(b, 0.07) == 1.03 / 1.07
+  @test M.moved_multiplier(b, 2.0) == M.discount_multiplier(b, 0.05 + 2.0 / 100)
+  # The carry-over step: year t's factor is (1 + s)(1 + s c)...(1 + s c^(t - 1))
+  @test M.carried(1.0, 0.1, 0.5, 1) == 1.1
+  @test M.carried(1.1, 0.1, 0.5, 2) == 1.1 * 1.05
+  @test M.carried(2.0, 0.1, 0.5, 3) == 2.0 * 1.025
+  @test M.carried(1.0, 0.1, 0.0, 2) == 1.0
+  # Old claims and new business take the same factors
+  w = [0.5, 0.3, 0.2]
+  m1 = M.carried(1.0, 0.1, 0.5, 1); m2 = M.carried(m1, 0.1, 0.5, 2); m3 = M.carried(m2, 0.1, 0.5, 3)
+  @test M.new_business_excess(w, 0.1, 0.5) ≈ 0.5 * (m1 - 1) + 0.3 * (m2 - 1) + 0.2 * (m3 - 1)
+  @test M.discounted_value(w, 0.1, 1.0, 0.5) ≈ 0.5 * m1 + 0.3 * m2 + 0.2 * m3
+end

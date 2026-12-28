@@ -1172,3 +1172,41 @@ end
   @test r.status == 2
   @test occursin("usage:", r.err)
 end
+
+@testset "reserves passed into the run" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  r = load_reserves(a)
+  # Every paid amount after the first development year raised by 30%
+  raised(t) = Triangle(hcat(t.paid[:, 1], 1.3 .* t.paid[:, 2:end]); tail = t.tail)
+  q = (property = raised(r.property), liability = raised(r.liability))
+  base = run_model(a; years = 300, seed = 4)
+  @test base.classes == ["property", "liability", "reserve_property", "reserve_liability",
+                         "market_assets", "market_reserves", "default", "operational"]
+  same = run_model(a; years = 300, seed = 4, reserves = r)
+  @test same.gross == base.gross && same.net == base.net
+  other = run_model(a; years = 300, seed = 4, reserves = q)
+  col(y, c) = y.gross[:, findfirst(==(c), y.classes)]
+  # New business is inflated over the triangles' payment patterns
+  @test col(other, "property") != col(base, "property")
+  @test col(other, "liability") != col(base, "liability")
+  # The reserve columns are the triangles' one-year losses
+  @test col(other, "reserve_property") != col(base, "reserve_property")
+  @test col(other, "reserve_liability") != col(base, "reserve_liability")
+  # Without the risks that use the triangles, the losses do not depend on them
+  w = ["inflation", "reserve", "market"]
+  @test run_model(a; years = 300, seed = 4, without = w, reserves = q).net ==
+        run_model(a; years = 300, seed = 4, without = w).net
+  x = simulation_range(a; years = 300, seed = 4, batches = 3)
+  @test simulation_range(a; years = 300, seed = 4, batches = 3, reserves = r) == x
+  @test simulation_range(a; years = 300, seed = 4, batches = 3, reserves = q) != x
+  # The files that load_reserves reads are those whose hashes run.toml records
+  f = CapitalModel.reserve_files()
+  @test sort(collect(basename.(values(f)))) ==
+        ["claims_inflation.csv", "triangle_liability.csv", "triangle_property.csv"]
+  mktempdir() do d
+    foreach(p -> cp(p, joinpath(d, basename(p))), f)
+    s = load_reserves(a; dir = d)
+    @test isequal(s.property.paid, r.property.paid)
+    @test isequal(s.liability.paid, r.liability.paid)
+  end
+end

@@ -74,8 +74,10 @@ function main(args)
     e isa ArgumentError ? usage_error(e.msg) : rethrow()
   end
   w = unique(o["without"])
+  # The reserves are read once, for the run and for the range.
+  reserves = load_reserves(a)
   y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
-                without = w)
+                without = w, reserves = reserves)
   mkpath(o["out"])
   write_years(joinpath(o["out"], "years.csv"), y)
   env(k) = (v = get(ENV, k, ""); isempty(v) ? "unknown" : v)
@@ -91,8 +93,8 @@ function main(args)
     "assumptions_sha256" => bytes2hex(sha256(read(path))),
   )
   # The reserve data files, read by load_reserves.
-  for f in ("triangle_property", "triangle_liability", "claims_inflation")
-    meta[f * "_sha256"] = bytes2hex(sha256(read(joinpath(@__DIR__, "..", "data", f * ".csv"))))
+  for p in CapitalModel.reserve_files()
+    meta[first(splitext(basename(p))) * "_sha256"] = bytes2hex(sha256(read(p)))
   end
   open(io -> TOML.print(io, meta; sorted = true), joinpath(o["out"], "run.toml"), "w")
   for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
@@ -100,7 +102,7 @@ function main(args)
   end
   # Simulation error: a 95% range from 10 runs, at seeds seed to seed + 9.
   r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
-                       without = w)
+                       without = w, reserves = reserves)
   for (k, v) in ("var995_low" => r.var995[1], "var995_high" => r.var995[2],
                  "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2])
     println(k, " ", CapitalModel.fixed(v, 3))

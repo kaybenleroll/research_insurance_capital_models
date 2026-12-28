@@ -326,17 +326,29 @@ function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
   Triangle(p; tail = t.tail)
 end
 
+# The repository's data directory, the default of `reserve_files` and `load_reserves`.
+const DATA_DIR = joinpath(@__DIR__, "..", "data")
+
+# The reserve data files that `load_reserves` reads from `dir`: the one place
+# their names are written. scripts/run_model.jl records the SHA-256 of each.
+reserve_files(dir::AbstractString = DATA_DIR) =
+  (rates = joinpath(dir, "claims_inflation.csv"),
+   property = joinpath(dir, "triangle_property.csv"),
+   liability = joinpath(dir, "triangle_liability.csv"))
+
 """
     load_reserves(a; dir = <the repository's data directory>) -> (property, liability)
 
 Each class's claims triangle, `triangle_property.csv` and
 `triangle_liability.csv`, restated by `claims_inflation.csv` (see `restate`).
-Property has no tail; liability's is `reserve.liability.tail_factor`.
+Property has no tail; liability's is `reserve.liability.tail_factor`. The
+files are those of `reserve_files(dir)`.
 """
-function load_reserves(a::Assumptions; dir::AbstractString = joinpath(@__DIR__, "..", "data"))
-  r = read_rates(joinpath(dir, "claims_inflation.csv"))
-  p = read_triangle(joinpath(dir, "triangle_property.csv"))
-  l = read_triangle(joinpath(dir, "triangle_liability.csv"); tail = num(a, "reserve.liability.tail_factor"))
+function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR)
+  f = reserve_files(dir)
+  r = read_rates(f.rates)
+  p = read_triangle(f.property)
+  l = read_triangle(f.liability; tail = num(a, "reserve.liability.tail_factor"))
   (property = restate(p, r), liability = restate(l, r))
 end
 

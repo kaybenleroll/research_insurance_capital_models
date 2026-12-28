@@ -940,9 +940,12 @@ reserve_link_rng(seed, class) =
 # `nothing` without market risk. The second result is then the change in the
 # value of both classes' linked rows when the yield moves by `dy`, at the
 # year's surprise: negative when yields rise. It is `nothing` if `dy` is.
+#
+# `reserves` is the two classes' triangles, `(property, liability)`, as from
+# `load_reserves`.
 function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
-                         seed::Integer, ntasks::Integer, dy = nothing)
-  r = load_reserves(a)
+                         seed::Integer, ntasks::Integer, dy = nothing, reserves)
+  r = reserves
   g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
   c = num(a, "economy.inflation.carry_over")
   out = zeros(years, 2)
@@ -1068,7 +1071,7 @@ end
 
 """
     run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
-              without = String[]) -> Years
+              without = String[], reserves = load_reserves(a)) -> Years
 
 One whole run. Simulate gross losses with `simulate_losses`, apply the
 property `Layer` to each year's catastrophe loss (skipped if `cover` is
@@ -1080,7 +1083,7 @@ attritional and large losses and liability loss take that year's inflation
 surprise, `s = f[i] - 1` with `f` from `inflation_factors`, carried on into
 the later years in which the year's claims are paid, as for old claims. With
 `w_t` the share of a class's claims paid in development year t
-(`payment_pattern` of its triangle from `load_reserves`, whatever `without`
+(`payment_pattern` of its triangle in `reserves`, whatever `without`
 says) and `c` = `economy.inflation.carry_over`, the losses are multiplied by
 m(s) = 1 + the sum over t of w_t ((1 + s)(1 + s c)...(1 + s c^(t - 1)) - 1).
 With `c` 0 this is 1 + s. Catastrophe losses and recoveries are not inflated,
@@ -1114,11 +1117,16 @@ operational loss (`operational_losses`), with gross equal to net.
 risk that is switched off has no column. The columns are, in order: `property`,
 `liability`, `reserve_property`, `reserve_liability`, `market_assets`,
 `market_reserves`, `default`, `operational`, each present only if its risks are on.
+
+`reserves` is the two classes' triangles, `(property, liability)`, as
+`load_reserves` returns them; it gives the reserve columns and the payment
+patterns of new business. By default it is `load_reserves(a)`, read once per call.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
                    ntasks::Integer = Threads.nthreads(),
-                   without::AbstractVector = String[])::Years
+                   without::AbstractVector = String[],
+                   reserves = load_reserves(a))::Years
   check_without(without)
   s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
   gross = s.attritional .+ s.large .+ s.catastrophe
@@ -1135,17 +1143,17 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   dy = "market" in without ? nothing : yield_changes(a, f; years = years, seed = seed, ntasks = ntasks)
   # Reserves are linked to the classes' gross losses before inflation.
   res, moved = "reserve" in without ? (nothing, nothing) :
-               reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks, dy = dy)
+               reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks, dy = dy,
+                               reserves = reserves)
   # link_years returns property then liability; the reserve columns are
   # appended only afterwards, so the positional access below is safe.
   if f !== nothing
     # Link first, then inflate: row i of both classes takes year i's surprise,
     # carried on over each class's payment pattern. Catastrophe losses are not
     # inflated, so the recoveries do not change.
-    r = load_reserves(a)
     c = num(a, "economy.inflation.carry_over")
-    wp = payment_pattern(r.property)
-    wl = payment_pattern(r.liability)
+    wp = payment_pattern(reserves.property)
+    wl = payment_pattern(reserves.liability)
     extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* [new_business_excess(wp, x - 1, c) for x in f]
     y.gross[:, 1] .+= extra
     y.net[:, 1] .+= extra
@@ -1280,19 +1288,21 @@ end
 
 """
     simulation_range(a; years, seed, link = assumed_link(a), cover = true, batches = 10,
-                     without = String[])
+                     without = String[], reserves = load_reserves(a))
       -> (var995 = (low, high), tvar995 = (low, high))
 
 A 95% range for the 99.5% VaR and TVaR of the total net loss, from
 simulation error alone. Runs `run_model` `batches` times, at seeds `seed` to
-`seed + batches - 1`, each with the same `years`, `link`, `cover` and `without`, and
+`seed + batches - 1`, each with the same `years`, `link`, `cover`,
+`without` and `reserves` (read once, by default `load_reserves(a)`), and
 gives `seed_range` of each figure, centred on the run at `seed`. Like
 `run_model`, the result does not depend on the number of threads. It says
 nothing about parameter or model uncertainty.
 """
 function simulation_range(a::Assumptions; years::Integer, seed::Integer,
                           link::Link = assumed_link(a), cover::Bool = true,
-                          batches::Integer = 10, without::AbstractVector = String[])
+                          batches::Integer = 10, without::AbstractVector = String[],
+                          reserves = load_reserves(a))
   batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
   check_without(without)
   p = 0.995
@@ -1300,7 +1310,7 @@ function simulation_range(a::Assumptions; years::Integer, seed::Integer,
   ts = Float64[]
   for s in seed:(seed + batches - 1)
     y = run_model(a; years = years, seed = s, link = link, cover = cover,
-                  without = without)
+                  without = without, reserves = reserves)
     total = vec(sum(y.net; dims = 2))
     push!(vs, value_at_risk(total, p))
     push!(ts, tail_value_at_risk(total, p))

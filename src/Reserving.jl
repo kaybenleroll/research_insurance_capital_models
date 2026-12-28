@@ -47,20 +47,21 @@ starting with `#`, and empty lines, are skipped. The `origin_year` column is
 read past and not stored.
 """
 function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
-  lines = filter(l -> !isempty(l) && !startswith(l, "#"), strip.(collect(eachline(path))))
+  lines = data_lines(path; comments = true)
   isempty(lines) && throw(ArgumentError("$path is empty"))
-  header = strip.(split(lines[1], ','))
+  header = strip.(split(lines[1][2], ','))
   header[1] == "origin_year" ||
     throw(ArgumentError("$path: the header must start with origin_year"))
   nc = length(header) - 1
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
   for i in 1:nr
-    f = strip.(split(lines[i + 1], ','))
+    ln, l = lines[i + 1]
+    f = strip.(split(l, ','))
     length(f) == nc + 1 ||
-      throw(ArgumentError("$path: line $(i + 1) has $(length(f)) fields, expected $(nc + 1)"))
+      throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected $(nc + 1)"))
     for k in 1:nc
-      isempty(f[k + 1]) || (m[i, k] = parse(Float64, f[k + 1]))
+      isempty(f[k + 1]) || (m[i, k] = parse_cell(Float64, path, ln, k + 1, header[k + 1], f[k + 1]))
     end
   end
   Triangle(m; tail = tail)
@@ -283,16 +284,22 @@ end
 # ---------------------------------------------------------------------------
 
 # Calendar year => claims inflation rate, from a file with the header
-# `calendar_year,rate`.
+# `calendar_year,rate`. A cell that is not a number, a repeated year, and a rate
+# that is not finite or is -1 or less are refused, naming the file and line.
 function read_rates(path::AbstractString)::Dict{Int, Float64}
-  lines = filter(l -> !isempty(l) && !startswith(l, "#"), strip.(collect(eachline(path))))
-  (!isempty(lines) && strip.(split(lines[1], ',')) == ["calendar_year", "rate"]) ||
+  lines = data_lines(path; comments = true)
+  (!isempty(lines) && strip.(split(lines[1][2], ',')) == ["calendar_year", "rate"]) ||
     throw(ArgumentError("$path: the header must be calendar_year,rate"))
   r = Dict{Int, Float64}()
-  for l in lines[2:end]
+  for (ln, l) in lines[2:end]
     f = strip.(split(l, ','))
-    length(f) == 2 || throw(ArgumentError("$path: bad line $l"))
-    r[parse(Int, f[1])] = parse(Float64, f[2])
+    length(f) == 2 || throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected 2"))
+    year = parse_cell(Int, path, ln, 1, "calendar_year", f[1])
+    rate = parse_cell(Float64, path, ln, 2, "rate", f[2])
+    haskey(r, year) && throw(ArgumentError("$path: line $ln repeats calendar year $year"))
+    (isfinite(rate) && rate > -1) ||
+      throw(ArgumentError("$path: line $ln: the rate must be a finite number above -1, got $(f[2])"))
+    r[year] = rate
   end
   r
 end
@@ -326,17 +333,29 @@ function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
   Triangle(p; tail = t.tail)
 end
 
+# The repository's data directory, the default of `reserve_files` and `load_reserves`.
+const DATA_DIR = joinpath(@__DIR__, "..", "data")
+
+# The reserve data files that `load_reserves` reads from `dir`: the one place
+# their names are written. scripts/run_model.jl records the SHA-256 of each.
+reserve_files(dir::AbstractString = DATA_DIR) =
+  (rates = joinpath(dir, "claims_inflation.csv"),
+   property = joinpath(dir, "triangle_property.csv"),
+   liability = joinpath(dir, "triangle_liability.csv"))
+
 """
     load_reserves(a; dir = <the repository's data directory>) -> (property, liability)
 
 Each class's claims triangle, `triangle_property.csv` and
 `triangle_liability.csv`, restated by `claims_inflation.csv` (see `restate`).
-Property has no tail; liability's is `reserve.liability.tail_factor`.
+Property has no tail; liability's is `reserve.liability.tail_factor`. The
+files are those of `reserve_files(dir)`.
 """
-function load_reserves(a::Assumptions; dir::AbstractString = joinpath(@__DIR__, "..", "data"))
-  r = read_rates(joinpath(dir, "claims_inflation.csv"))
-  p = read_triangle(joinpath(dir, "triangle_property.csv"))
-  l = read_triangle(joinpath(dir, "triangle_liability.csv"); tail = num(a, "reserve.liability.tail_factor"))
+function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR)
+  f = reserve_files(dir)
+  r = read_rates(f.rates)
+  p = read_triangle(f.property)
+  l = read_triangle(f.liability; tail = num(a, "reserve.liability.tail_factor"))
   (property = restate(p, r), liability = restate(l, r))
 end
 

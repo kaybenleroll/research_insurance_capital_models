@@ -1172,3 +1172,121 @@ end
   @test r.status == 2
   @test occursin("usage:", r.err)
 end
+
+@testset "reserves passed into the run" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  r = load_reserves(a)
+  # Every paid amount after the first development year raised by 30%
+  raised(t) = Triangle(hcat(t.paid[:, 1], 1.3 .* t.paid[:, 2:end]); tail = t.tail)
+  q = (property = raised(r.property), liability = raised(r.liability))
+  base = run_model(a; years = 300, seed = 4)
+  @test base.classes == ["property", "liability", "reserve_property", "reserve_liability",
+                         "market_assets", "market_reserves", "default", "operational"]
+  same = run_model(a; years = 300, seed = 4, reserves = r)
+  @test same.gross == base.gross && same.net == base.net
+  other = run_model(a; years = 300, seed = 4, reserves = q)
+  col(y, c) = y.gross[:, findfirst(==(c), y.classes)]
+  # New business is inflated over the triangles' payment patterns
+  @test col(other, "property") != col(base, "property")
+  @test col(other, "liability") != col(base, "liability")
+  # The reserve columns are the triangles' one-year losses
+  @test col(other, "reserve_property") != col(base, "reserve_property")
+  @test col(other, "reserve_liability") != col(base, "reserve_liability")
+  # Without the risks that use the triangles, the losses do not depend on them
+  w = ["inflation", "reserve", "market"]
+  @test run_model(a; years = 300, seed = 4, without = w, reserves = q).net ==
+        run_model(a; years = 300, seed = 4, without = w).net
+  x = simulation_range(a; years = 300, seed = 4, batches = 3)
+  @test simulation_range(a; years = 300, seed = 4, batches = 3, reserves = r) == x
+  @test simulation_range(a; years = 300, seed = 4, batches = 3, reserves = q) != x
+  # The files that load_reserves reads are those whose hashes run.toml records
+  f = CapitalModel.reserve_files()
+  @test sort(collect(basename.(values(f)))) ==
+        ["claims_inflation.csv", "triangle_liability.csv", "triangle_property.csv"]
+  mktempdir() do d
+    foreach(p -> cp(p, joinpath(d, basename(p))), f)
+    s = load_reserves(a; dir = d)
+    @test isequal(s.property.paid, r.property.paid)
+    @test isequal(s.liability.paid, r.liability.paid)
+  end
+end
+
+# The message of the ArgumentError that f() throws, or nothing if it throws none.
+function refusal(f)
+  try
+    f()
+  catch e
+    e isa ArgumentError || rethrow()
+    return e.msg
+  end
+  nothing
+end
+
+@testset "read_years says where a bad cell is" begin
+  mktempdir() do d
+    p = joinpath(d, "y.csv")
+    write(p, "year,a_gross,a_net\n\n1,5,4\n\n2,6,abc\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5,", m) && occursin("column 3 (a_net)", m) && occursin("\"abc\"", m)
+    write(p, "year,a_gross,a_net\n\n1,x,4\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin("line 3,", m) && occursin("column 2 (a_gross)", m)
+    write(p, "year,a_gross,a_net\n1,5,4\n\n2,5\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 4 has 2 fields", m)
+    # The year column is read past
+    write(p, "year,a_gross,a_net\nfoo,5,4\n")
+    @test read_years(p).net == [4.0;;]
+  end
+end
+
+@testset "read_triangle says where a bad cell is" begin
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, "# c\n\norigin_year,paid_1,paid_2\n\n2000,1,2\n# c\n2001,xyz,\n")
+    m = refusal(() -> read_triangle(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 7,", m) && occursin("column 2 (paid_1)", m) && occursin("\"xyz\"", m)
+    write(p, "# c\norigin_year,paid_1,paid_2\n\n2000,1\n")
+    m = refusal(() -> read_triangle(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 4 has 2 fields", m)
+  end
+end
+
+@testset "read_rates says where a bad line is" begin
+  rates(p) = CapitalModel.read_rates(p)
+  mktempdir() do d
+    p = joinpath(d, "r.csv")
+    write(p, "# c\ncalendar_year,rate\n\n2000,0.1\n2001,pq\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5,", m) && occursin("column 2 (rate)", m) && occursin("\"pq\"", m)
+    write(p, "calendar_year,rate\n\nzz,0.1\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin("line 3,", m) && occursin("column 1 (calendar_year)", m) && occursin("\"zz\"", m)
+    write(p, "calendar_year,rate\n\n2000\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 3 has 1 fields", m)
+    # A repeated year
+    write(p, "# c\ncalendar_year,rate\n2000,0.1\n\n2000,0.2\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5 repeats calendar year 2000", m)
+    # A rate of -1 or less, or not finite
+    for bad in ("-1", "-1.5", "NaN", "Inf")
+      write(p, "calendar_year,rate\n\n2000,$bad\n")
+      m = refusal(() -> rates(p))
+      @test m !== nothing && occursin(p, m) && occursin("line 3:", m) && occursin("above -1", m)
+    end
+    write(p, "calendar_year,rate\n2000,-0.5\n2001,0.02\n")
+    @test rates(p) == Dict(2000 => -0.5, 2001 => 0.02)
+  end
+end
+
+@testset "compare_links.jl refuses --table with --years or --seed" begin
+  for args in (["--table", "--years", "10"], ["--years", "10", "--table"],
+               ["--table", "--seed", "3"], ["--seed", "3", "--table"])
+    r = run_script("compare_links.jl", args...)
+    @test r.status == 2
+    i = findfirst("usage:", r.err)
+    @test i !== nothing && occursin("alternatives", r.err[1:first(i) - 1]) && occursin("--table", r.err[1:first(i) - 1])
+    @test isempty(r.out)
+  end
+end

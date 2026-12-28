@@ -1,8 +1,8 @@
 # Compare required capital, and its split by class, when only the link
 # between the classes changes. The model runs with every risk but premium
-# risk switched off (inflation, reserves, market, default and operational),
-# so that only the link changes; its figures therefore differ from those of
-# run_model.jl.
+# risk switched off (those listed in CapitalModel.RISKS: inflation, reserves,
+# market, default and operational), so that only the link changes; its
+# figures therefore differ from those of run_model.jl.
 #
 #   julia --project=. scripts/compare_links.jl --table
 #   julia --project=. scripts/compare_links.jl [--years N] [--seed S]
@@ -32,6 +32,7 @@ end
 
 function parse_args(args)
   o = Dict{String, Any}("table" => false, "years" => 100_000, "seed" => 2026)
+  given = String[]
   i = 1
   while i <= length(args)
     a = args[i]
@@ -46,8 +47,11 @@ function parse_args(args)
     n === nothing && usage_error("$a needs a whole number, got $(args[i + 1])")
     a == "--years" && n < 1 && usage_error("--years must be at least 1")
     o[a[3:end]] = n
+    push!(given, a)
     i += 2
   end
+  o["table"] && !isempty(given) &&
+    usage_error("--table takes no $(join(unique(given), " or ")): --table and [--years N] [--seed S] are alternatives")
   o
 end
 
@@ -94,7 +98,7 @@ function model_rows(years, seed)
   out = String[]
   for spec in ("countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone")
     y = run_model(a; years = years, seed = seed, link = CapitalModel.parse_link(spec),
-                  without = ["inflation", "reserve", "market", "default", "operational"])
+                  without = copy(CapitalModel.RISKS))
     @assert y.classes == ["property", "liability"]
     total = vec(sum(y.net; dims = 2))
     for (measure, p) in (("tvar90", 0.9), ("tvar995", 0.995))

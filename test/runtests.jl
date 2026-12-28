@@ -713,9 +713,9 @@ end
   add(b, p) = value_payments(b, p; surprise = 0.04) - value_payments(b, p)
   @test round.([add(z, P), add(z, L), add(a, P), add(a, L)]; digits = 2) == [1.20, 2.80, 1.43, 4.27]
   # Discounted from mid-year: a yield above expected inflation lowers the value
-  b = with("economy.yield" => 0.05)
-  @test value_payments(b, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
-  @test value_payments(b, L) < sum(L) - 1
+  y5 = with("economy.yield" => 0.05)
+  @test value_payments(y5, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
+  @test value_payments(y5, L) < sum(L) - 1
   @test_throws ArgumentError value_payments(a, P; surprise = -1)
   # Two more columns, after the classes; no cover on old claims
   n = 4000

@@ -1713,3 +1713,72 @@ end
   @test M.new_business_excess(w, 0.1, 0.5) ≈ 0.5 * (m1 - 1) + 0.3 * (m2 - 1) + 0.2 * (m3 - 1)
   @test M.discounted_value(w, 0.1, 1.0, 0.5) ≈ 0.5 * m1 + 0.3 * m2 + 0.2 * m3
 end
+
+@testset "run_model steps: class_column" begin
+  M = CapitalModel
+  @test M.class_column(["property", "liability"], "property") == 1
+  @test M.class_column(["liability", "property"], "property") == 2
+  @test M.class_column(["liability", "property"], "liability") == 1
+  @test refusal(() -> M.class_column(["liability", "property"], "reserve")) ==
+        "no column named reserve in liability, property"
+  @test refusal(() -> M.class_column(["property", "liability", "property"], "property")) ==
+        "column property appears 2 times in property, liability, property"
+end
+
+@testset "run_model steps: apply_cover!" begin
+  M = CapitalModel
+  l = Layer(30, 40)
+  # Property's storms are 20, 50 and 100: recoveries 0, 20 and 40 (the limit).
+  # Liability's column holds 90s, which would recover 40 each if it were taken.
+  cats = [90.0 20.0; 90.0 50.0; 90.0 100.0]
+  net = [5.0 60.0; 6.0 80.0; 7.0 150.0]
+  rec = M.apply_cover!(net, l, ["liability", "property"], cats)
+  @test rec == [0.0, 20.0, 40.0]
+  @test net == [5.0 60.0; 6.0 60.0; 7.0 110.0]
+  # The same figures with property first
+  net2 = [60.0 5.0; 80.0 6.0; 150.0 7.0]
+  @test M.apply_cover!(net2, l, ["property", "liability"], cats[:, [2, 1]]) == [0.0, 20.0, 40.0]
+  @test net2 == [60.0 5.0; 60.0 6.0; 110.0 7.0]
+  @test_throws ArgumentError M.apply_cover!(copy(net), l, ["liability", "x"], cats)
+end
+
+@testset "run_model steps: inflate_new_business!" begin
+  M = CapitalModel
+  # Liability first. Property's attritional plus large loss is 1.0 then 1.5.
+  ys = Years(["liability", "property"], [10.0 1.0; 20.0 2.0], [10.0 0.5; 20.0 2.0])
+  lo = Losses(["liability", "property"], [3.0 0.6; 3.0 1.0], [4.0 0.4; 4.0 0.5], [0.0 9.0; 0.0 9.0])
+  # A 10% surprise in year 1 and none in year 2, carried on at half a year.
+  # Property pays all in year 1: excess 0.1. Liability pays half in each of
+  # two years: 0.5 * 0.1 + 0.5 * (1.1 * 1.05 - 1) = 0.1275.
+  @test M.inflate_new_business!(ys, lo, [1.1, 1.0], 0.5, [1.0], [0.5, 0.5]) === ys
+  @test ys.gross ≈ [10 * 1.1275 1.0 + 0.1; 20.0 2.0]
+  @test ys.net ≈ [10 * 1.1275 0.5 + 0.1; 20.0 2.0]
+  @test ys.gross[2, :] == [20.0, 2.0] && ys.net[2, :] == [20.0, 2.0]
+  # The same with property first, in the losses and the years alike
+  yp = Years(["property", "liability"], [1.0 10.0; 2.0 20.0], [0.5 10.0; 2.0 20.0])
+  lp = Losses(["property", "liability"], [0.6 3.0; 1.0 3.0], [0.4 4.0; 0.5 4.0], [9.0 0.0; 9.0 0.0])
+  M.inflate_new_business!(yp, lp, [1.1, 1.0], 0.5, [1.0], [0.5, 0.5])
+  @test yp.gross ≈ ys.gross[:, [2, 1]] && yp.net ≈ ys.net[:, [2, 1]]
+  # Each class is found by name in the losses and in the years separately
+  yq = Years(["liability", "property"], [10.0 1.0; 20.0 2.0], [10.0 0.5; 20.0 2.0])
+  M.inflate_new_business!(yq, lp, [1.1, 1.0], 0.5, [1.0], [0.5, 0.5])
+  @test yq.gross ≈ ys.gross && yq.net ≈ ys.net
+end
+
+@testset "run_model steps: add_further_columns" begin
+  M = CapitalModel
+  ys = Years(["liability", "property"], [1.0 2.0; 3.0 4.0], [1.0 1.5; 3.0 4.0])
+  @test M.add_further_columns(ys) === ys
+  z = M.add_further_columns(ys; reserve = [10.0 20.0; 30.0 40.0], market_assets = [5.0, 6.0],
+                            market_reserves = [-1.0, -2.0], default = [0.5, 0.0],
+                            operational = [7.0, 8.0])
+  @test z.classes == ["liability", "property", "reserve_property", "reserve_liability",
+                      "market_assets", "market_reserves", "default", "operational"]
+  @test z.gross == [1.0 2.0 10.0 20.0 5.0 -1.0 0.0 7.0; 3.0 4.0 30.0 40.0 6.0 -2.0 0.0 8.0]
+  @test z.net == [1.0 1.5 10.0 20.0 5.0 -1.0 0.5 7.0; 3.0 4.0 30.0 40.0 6.0 -2.0 0.0 8.0]
+  # Only the columns given, in their order, after the classes as they were
+  d = M.add_further_columns(ys; operational = [7.0, 8.0], default = [0.5, 0.0])
+  @test d.classes == ["liability", "property", "default", "operational"]
+  @test d.gross == [1.0 2.0 0.0 7.0; 3.0 4.0 0.0 8.0]
+  @test d.net == [1.0 1.5 0.5 7.0; 3.0 4.0 0.0 8.0]
+end

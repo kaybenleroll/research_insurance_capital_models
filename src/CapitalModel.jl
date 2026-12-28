@@ -1148,6 +1148,79 @@ function new_business_excess(w::AbstractVector{<:Real}, s::Float64, c::Float64)
   e
 end
 
+# The column of `classes` named `name`. Throws an `ArgumentError` if no column
+# or more than one has that name.
+function class_column(classes::AbstractVector{<:AbstractString}, name::AbstractString)::Int
+  k = findall(==(name), classes)
+  isempty(k) && throw(ArgumentError("no column named $name in $(join(classes, ", "))"))
+  length(k) == 1 || throw(ArgumentError("column $name appears $(length(k)) times in $(join(classes, ", "))"))
+  only(k)
+end
+
+# The property cover: each year's recovery from the layer `l` on property's
+# catastrophe loss, with property's net loss reduced by it in place. Property's
+# column, in `catastrophe` and in `net` alike, is found by name in `classes`;
+# the other columns are left alone. Returns the recoveries.
+function apply_cover!(net::AbstractMatrix{Float64}, l::Layer, classes::AbstractVector{<:AbstractString},
+                      catastrophe::AbstractMatrix{<:Real})::Vector{Float64}
+  k = class_column(classes, "property")
+  rec = recovery.(l, catastrophe[:, k])
+  net[:, k] .-= rec
+  rec
+end
+
+# The inflation of new business, in place, after the link: row i of both
+# classes takes year i's surprise `f[i] - 1`, carried on at `c` a year over
+# each class's payment pattern (`wp` for property, `wl` for liability; see
+# `new_business_excess`). Property's gross and net losses take an added
+# excess, its attritional and large loss in `losses` times the excess, so
+# that its catastrophe loss and its recoveries are not inflated; liability's
+# are multiplied by 1 plus the excess. Each class is found by name, in
+# `losses.classes` and in `y.classes`. Property's rows in `losses` are taken
+# as its rows in `y`: link_years moves only the second class's rows, and
+# simulate_losses puts property first. Returns `y`.
+function inflate_new_business!(y::Years, losses::Losses, f::AbstractVector{Float64}, c::Float64,
+                               wp::AbstractVector{<:Real}, wl::AbstractVector{<:Real})::Years
+  kp = class_column(losses.classes, "property")
+  p = class_column(y.classes, "property")
+  l = class_column(y.classes, "liability")
+  extra = (losses.attritional[:, kp] .+ losses.large[:, kp]) .* [new_business_excess(wp, x - 1, c) for x in f]
+  y.gross[:, p] .+= extra
+  y.net[:, p] .+= extra
+  ml = [1 + new_business_excess(wl, x - 1, c) for x in f]
+  y.gross[:, l] .*= ml
+  y.net[:, l] .*= ml
+  y
+end
+
+# `y` with the further columns after its own, in this order, each left out
+# when its argument is `nothing`: `reserve_property` and `reserve_liability`
+# (the columns of `reserve`, property then liability, as `reserve_columns`
+# gives them), `market_assets`, `market_reserves`, `default` and
+# `operational`. Each has gross equal to net, except `default`, whose gross
+# loss is 0 and whose net loss is `default`. Returns `y` itself if every
+# argument is `nothing`.
+function add_further_columns(y::Years; reserve = nothing, market_assets = nothing,
+                             market_reserves = nothing, default = nothing,
+                             operational = nothing)::Years
+  names = copy(y.classes)
+  gcols = Vector{Float64}[]
+  ncols = Vector{Float64}[]
+  add!(name, g, n) = (push!(names, name); push!(gcols, g); push!(ncols, n))
+  if reserve !== nothing
+    # No cover on old claims: gross equals net.
+    for (j, c) in enumerate(("property", "liability"))
+      add!("reserve_$c", reserve[:, j], reserve[:, j])
+    end
+  end
+  market_assets === nothing || add!("market_assets", market_assets, market_assets)
+  market_reserves === nothing || add!("market_reserves", market_reserves, market_reserves)
+  default === nothing || add!("default", zeros(size(y.gross, 1)), default)
+  operational === nothing || add!("operational", operational, operational)
+  isempty(gcols) && return y
+  Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))
+end
+
 """
     run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
               without = String[], reserves = load_reserves(a)) -> Years
@@ -1211,62 +1284,33 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
   gross = s.attritional .+ s.large .+ s.catastrophe
   net = copy(gross)
-  # Each year's recovery; property's rows are never moved by the link.
-  rec = zeros(years)
-  if cover
-    l = Layer(num(a, "reinsurance.property.retention"), num(a, "reinsurance.property.limit"))
-    rec = recovery.(l, s.catastrophe[:, 1])
-    net[:, 1] .-= rec
-  end
+  # Property's catastrophe loss in each year, before the link. link_years
+  # moves only the second class's rows and simulate_losses puts property
+  # first, so these rows stay property's; recoveries and defaults use them.
+  pcat = s.catastrophe[:, class_column(s.classes, "property")]
+  rec = cover ? apply_cover!(net, Layer(num(a, "reinsurance.property.retention"),
+                                        num(a, "reinsurance.property.limit")),
+                             s.classes, s.catastrophe) :
+                zeros(years)
   y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
   f = "inflation" in without ? nothing : inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
   dy = "market" in without ? nothing : yield_changes(a, f; years = years, seed = seed, ntasks = ntasks)
-  # Reserves are linked to the classes' gross losses before inflation.
+  # Reserves are linked to the classes' gross losses before inflation, given
+  # to reserve_columns as property then liability, found by name.
   res, moved = "reserve" in without ? (nothing, nothing) :
-               reserve_columns(a, y.gross, f; years = years, seed = seed, ntasks = ntasks, dy = dy,
+               reserve_columns(a, y.gross[:, [class_column(y.classes, "property"),
+                                              class_column(y.classes, "liability")]], f;
+                               years = years, seed = seed, ntasks = ntasks, dy = dy,
                                reserves = reserves)
-  # link_years returns property then liability; the reserve columns are
-  # appended only afterwards, so the positional access below is safe.
-  if f !== nothing
-    # Link first, then inflate: row i of both classes takes year i's surprise,
-    # carried on over each class's payment pattern. Catastrophe losses are not
-    # inflated, so the recoveries do not change.
-    c = num(a, "economy.inflation.carry_over")
-    wp = payment_pattern(reserves.property)
-    wl = payment_pattern(reserves.liability)
-    extra = (s.attritional[:, 1] .+ s.large[:, 1]) .* [new_business_excess(wp, x - 1, c) for x in f]
-    y.gross[:, 1] .+= extra
-    y.net[:, 1] .+= extra
-    ml = [1 + new_business_excess(wl, x - 1, c) for x in f]
-    y.gross[:, 2] .*= ml
-    y.net[:, 2] .*= ml
-  end
-  # The further columns, in order: each one's name, gross loss and net loss.
-  names = copy(y.classes)
-  gcols = Vector{Float64}[]
-  ncols = Vector{Float64}[]
-  add!(name, g, n) = (push!(names, name); push!(gcols, g); push!(ncols, n))
-  if res !== nothing
-    # No cover on old claims: gross equals net.
-    add!("reserve_property", res[:, 1], res[:, 1])
-    add!("reserve_liability", res[:, 2], res[:, 2])
-  end
-  if dy !== nothing
-    b = [bond_loss(a, d) for d in dy]
-    add!("market_assets", b, b)
-    moved === nothing || add!("market_reserves", moved, moved)
-  end
-  if !("default" in without)
-    # Gross loss 0, net loss the part of the recovery never collected.
-    add!("default", zeros(years),
-         default_losses(a, s.catastrophe[:, 1], rec; seed = seed, ntasks = ntasks))
-  end
-  if !("operational" in without)
-    o = operational_losses(a, s.catastrophe[:, 1]; seed = seed, ntasks = ntasks)
-    add!("operational", o, o)
-  end
-  isempty(gcols) && return y
-  Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))
+  # Link first, then inflate.
+  f === nothing || inflate_new_business!(y, s, f, num(a, "economy.inflation.carry_over"),
+                                         payment_pattern(reserves.property),
+                                         payment_pattern(reserves.liability))
+  bonds = dy === nothing ? nothing : [bond_loss(a, d) for d in dy]
+  dl = "default" in without ? nothing : default_losses(a, pcat, rec; seed = seed, ntasks = ntasks)
+  op = "operational" in without ? nothing : operational_losses(a, pcat; seed = seed, ntasks = ntasks)
+  add_further_columns(y; reserve = res, market_assets = bonds, market_reserves = moved,
+                      default = dl, operational = op)
 end
 """
     write_years(path, y::Years)

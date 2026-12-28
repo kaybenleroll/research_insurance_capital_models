@@ -1279,3 +1279,14 @@ end
     @test rates(p) == Dict(2000 => -0.5, 2001 => 0.02)
   end
 end
+
+@testset "compare_links.jl refuses --table with --years or --seed" begin
+  for args in (["--table", "--years", "10"], ["--years", "10", "--table"],
+               ["--table", "--seed", "3"], ["--seed", "3", "--table"])
+    r = run_script("compare_links.jl", args...)
+    @test r.status == 2
+    i = findfirst("usage:", r.err)
+    @test i !== nothing && occursin("alternatives", r.err[1:first(i) - 1]) && occursin("--table", r.err[1:first(i) - 1])
+    @test isempty(r.out)
+  end
+end

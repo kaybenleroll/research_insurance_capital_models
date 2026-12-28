@@ -1,5 +1,5 @@
 # Reserve risk (docs/capital-models.md section 6.4 and Appendix A). Included by
-# src/CapitalModel.jl, after `keyed_rng`, `rand_gamma` and `Assumptions`.
+# src/CapitalModel.jl, after `keyed_rng`, `rand_gamma`, `in_tasks` and `Assumptions`.
 
 # ---------------------------------------------------------------------------
 # Triangles and the chain ladder (Appendix A.1)
@@ -419,13 +419,6 @@ end
 
 # Number of future calendar years of a triangle: n - 1, and one more for a tail.
 future_years(t::Triangle) = size(t.paid, 1) - 1 + (t.tail > 1)
-
-# Run `fill!(rows)` over 1:years in `ntasks` tasks of consecutive rows.
-function in_tasks(fill!::Function, years::Integer, ntasks::Integer)
-  bounds = [div(years * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
-end
 
 """
     simulate_reserve(t; years, seed, name, ntasks = Threads.nthreads()) -> Matrix{Float64}

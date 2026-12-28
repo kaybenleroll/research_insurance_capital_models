@@ -628,6 +628,22 @@ function loss_ratios(a::Assumptions)
 end
 
 # ---------------------------------------------------------------------------
+# Splitting a run over tasks
+# ---------------------------------------------------------------------------
+
+# Run `fill!(rows)` over 1:n in `ntasks` tasks of consecutive rows, and wait
+# for them all: task k takes rows div(n (k - 1), ntasks) + 1 to div(n k, ntasks),
+# so every row goes to exactly one task, and a task may get none. The one
+# place that spawns tasks.
+function in_tasks(fill!::Function, n::Integer, ntasks::Integer)
+  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
+  bounds = [div(n * k, ntasks) for k in 0:ntasks]
+  tasks = [Threads.@spawn fill!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
+  foreach(wait, tasks)
+  nothing
+end
+
+# ---------------------------------------------------------------------------
 # Gross losses by class (docs/capital-models.md sections 6.1, 6.2 and 9.7)
 # ---------------------------------------------------------------------------
 
@@ -701,10 +717,7 @@ function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
       lrg[i, 2] = compound(loss_rng(seed, "liability", "large", i), ln, ls)
     end
   end
-  # Consecutive blocks of years, one per task; every row is written by one task.
-  bounds = [div(years * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   Losses(["property", "liability"], att, lrg, cats)
 end
 
@@ -739,9 +752,7 @@ function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
       f[i] = rand(inflation_rng(seed, i), d)
     end
   end
-  bounds = [div(years * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   f
 end
 
@@ -861,9 +872,7 @@ function yield_changes(a::Assumptions, f; years::Integer, seed::Integer,
       dy[i] = k * 100 * s + sd * randn(yield_rng(seed, i))
     end
   end
-  bounds = [div(years * j, ntasks) for j in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[j] + 1):bounds[j + 1]) for j in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, years, ntasks)
   dy
 end
 
@@ -914,9 +923,7 @@ function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
       out[i] = failed ? lgd * recoveries[i] : 0.0
     end
   end
-  bounds = [div(n * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, n, ntasks)
   out
 end
 
@@ -975,9 +982,7 @@ function operational_losses(a::Assumptions, catastrophe::AbstractVector{<:Real};
       out[i] = compound(operational_rng(seed, i), catastrophe[i] > 0 ? strained : calm, cost)
     end
   end
-  bounds = [div(n * k, ntasks) for k in 0:ntasks]
-  tasks = [Threads.@spawn fill_rows!((bounds[k] + 1):bounds[k + 1]) for k in 1:ntasks]
-  foreach(wait, tasks)
+  in_tasks(fill_rows!, n, ntasks)
   out
 end
 

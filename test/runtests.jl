@@ -1637,3 +1637,47 @@ end
   p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "operational.typical_cost", e))["value"] = 0))
   @test m == "$p: id own_funds is missing"
 end
+
+# ---------------------------------------------------------------------------
+# One place splits a run into tasks (#76)
+# ---------------------------------------------------------------------------
+
+@testset "in_tasks" begin
+  for (n, k) in ((0, 1), (0, 3), (1, 4), (10, 1), (10, 3), (10, 10), (3, 7), (1000, 4))
+    hits = zeros(Int, n)
+    got = UnitRange{Int}[]
+    lk = ReentrantLock()
+    CapitalModel.in_tasks(n, k) do rows
+      lock(() -> push!(got, rows), lk)
+      for i in rows
+        hits[i] += 1
+      end
+    end
+    @test all(==(1), hits)                               # every row once
+    @test sort(got; by = r -> (first(r), last(r))) == [(div(n * (j - 1), k) + 1):div(n * j, k) for j in 1:k]
+  end
+  for k in (0, -1)
+    @test refusal(() -> CapitalModel.in_tasks(rows -> nothing, 5, k)) == "ntasks must be at least 1, got $k"
+  end
+end
+
+@testset "the simulate functions split the same way" begin
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  tl = load_reserves(a).liability
+  M = CapitalModel
+  function draws(k)
+    l = simulate_losses(a; years = 50, seed = 3, ntasks = k)
+    f = inflation_factors(a; years = 50, seed = 3, ntasks = k)
+    c = l.catastrophe[:, 1]
+    (l.attritional, l.large, l.catastrophe, f,
+     M.yield_changes(a, f; years = 50, seed = 3, ntasks = k),
+     M.default_losses(a, c, c; seed = 3, ntasks = k),
+     M.operational_losses(a, c; seed = 3, ntasks = k),
+     simulate_reserve(tl; years = 50, seed = 3, name = "liability", ntasks = k),
+     simulate_ultimate(tl; years = 50, seed = 3, name = "liability", ntasks = k))
+  end
+  x = draws(1)
+  for k in (2, 7, 64)
+    @test draws(k) == x
+  end
+end

@@ -3,6 +3,7 @@ using Test
 using Distributions
 using Random
 using TOML
+using SHA: sha256
 
 @testset "CapitalModel" begin
   @test isdefined(CapitalModel, :CapitalModel)
@@ -1067,4 +1068,107 @@ end
   col(c) = findfirst(==(c), y.classes)
   @test rk(y.net[:, col("reserve_property")]) == rk(y.gross[:, col("property")])
   @test abs(cor(rk(y.net[:, col("reserve_liability")]), rk(y.gross[:, col("liability")]))) < 0.06
+end
+
+# Run a script of the repository in a new Julia process, with the repository's
+# project, and return its exit status, standard output and standard error.
+function run_script(script, args...)
+  root = pkgdir(CapitalModel)
+  out, err = IOBuffer(), IOBuffer()
+  cmd = `$(Base.julia_cmd()) --project=$root $(joinpath(root, "scripts", script)) $(collect(String, args))`
+  p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
+  (status = p.exitcode, out = String(take!(out)), err = String(take!(err)))
+end
+
+# The assumptions that the scripts read
+script_assumptions() = load_assumptions(joinpath(pkgdir(CapitalModel), "data", "assumptions.toml"))
+
+@testset "scripts/run_model.jl" begin
+  a = script_assumptions()
+  n = 200
+  mktempdir() do d
+    dir = joinpath(d, "run")
+    r = run_script("run_model.jl", "--years", string(n), "--seed", "1", "--out", dir)
+    @test r.status == 0
+    # One `key value` line per figure of the summary, then the four ends of the ranges
+    ref = run_model(a; years = n, seed = 1)
+    names_ = [first.(CapitalModel.capital_summary(a, ref)); "var995_low"; "var995_high"; "tvar995_low"; "tvar995_high"]
+    lines = split(chomp(r.out), '\n')
+    @test length(lines) == length(names_)
+    @test first.(split.(lines, ' ')) == names_
+    @test all(l -> occursin(r"^[a-z0-9_]+ -?[0-9]+\.[0-9]{3}$", l), lines)
+    # years.csv: a header with a gross and a net column per class, then every simulated year
+    @test split(readline(joinpath(dir, "years.csv")), ',') ==
+          ["year"; [c * s for c in ref.classes for s in ("_gross", "_net")]]
+    @test countlines(joinpath(dir, "years.csv")) == n + 1
+    # run.toml: what is needed to repeat the run, and the hashes of the data files
+    meta = TOML.parsefile(joinpath(dir, "run.toml"))
+    @test sort(collect(keys(meta))) == sort(["years", "seed", "link", "cover", "without", "julia_version",
+      "code_version", "image", "assumptions_sha256", "triangle_property_sha256",
+      "triangle_liability_sha256", "claims_inflation_sha256"])
+    @test meta["years"] == n && meta["seed"] == 1 && meta["cover"] == true && meta["without"] == []
+    @test meta["link"] == CapitalModel.link_spec(CapitalModel.assumed_link(a))
+    @test meta["julia_version"] == string(VERSION)
+    for f in ("assumptions.toml", "triangle_property.csv", "triangle_liability.csv", "claims_inflation.csv")
+      @test meta[first(splitext(f)) * "_sha256"] == bytes2hex(sha256(read(joinpath(pkgdir(CapitalModel), "data", f))))
+    end
+  end
+  # A usage error exits with status 2 and prints the usage
+  r = run_script("run_model.jl", "--years", "x")
+  @test r.status == 2
+  @test occursin("usage:", r.err)
+end
+
+@testset "scripts/compare_links.jl" begin
+  header = "link,measure,required_capital,property,liability,property_standalone,liability_standalone"
+  # The twenty-year table at 90%; its first row is the figures of "Twenty years"
+  r = run_script("compare_links.jl", "--table")
+  @test r.status == 0
+  lines = split(chomp(r.out), '\n')
+  @test lines[1] == header
+  @test length(lines) == 1 + 4
+  @test [split(l, ',')[1] for l in lines[2:end]] == ["table", "countermonotone", "independent_mean", "comonotone"]
+  @test all(l -> length(split(l, ',')) == 7 && split(l, ',')[2] == "tvar90", lines[2:end])
+  @test lines[2] == "table,tvar90,39.5,24.0,15.5,80.0,67.5"
+  # One model run per link, each read at three measures
+  r = run_script("compare_links.jl", "--years", "200", "--seed", "1")
+  @test r.status == 0
+  lines = split(chomp(r.out), '\n')
+  @test lines[1] == header
+  @test length(lines) == 1 + 5 * 3
+  links = ["countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone"]
+  @test [Tuple(split(l, ',')[1:2]) for l in lines[2:end]] ==
+        [(l, m) for l in links for m in ("tvar90", "tvar995", "var995")]
+  @test all(l -> length(split(l, ',')) == 7, lines[2:end])
+  # A usage error exits with status 2 and prints the usage
+  r = run_script("compare_links.jl", "--bogus")
+  @test r.status == 2
+  @test occursin("usage:", r.err)
+end
+
+@testset "scripts/reserve_risk.jl" begin
+  res = load_reserves(script_assumptions())
+  r = run_script("reserve_risk.jl", "--years", "200", "--seed", "1")
+  @test r.status == 0
+  lines = split(chomp(r.out), '\n')
+  @test lines[1] == "class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995"
+  @test length(lines) == 1 + 6
+  rows = [split(l, ',') for l in lines[2:end]]
+  @test all(x -> length(x) == 7, rows)
+  @test [(x[1], x[2]) for x in rows] ==
+        [(c, v) for c in ("property", "liability", "together") for v in ("one_year", "ultimate")]
+  # The opening reserves are the chain ladder's, and together adds the two classes
+  # (each figure is printed to three decimals)
+  num(x, j) = parse(Float64, x[j])
+  R = [sum(chain_ladder(res.property).reserves), sum(chain_ladder(res.liability).reserves)]
+  @test all(x -> occursin(r"^-?[0-9]+\.[0-9]{3}$", x[3]), rows)
+  @test all(abs.(num.(rows, 3) .- [R[1], R[1], R[2], R[2], sum(R), sum(R)]) .<= 0.0005 + 1e-9)
+  # Independent classes: the formula's variances add
+  for k in 1:2
+    @test abs(num(rows[4 + k], 4) - hypot(num(rows[k], 4), num(rows[2 + k], 4))) <= 0.002
+  end
+  # A usage error exits with status 2 and prints the usage
+  r = run_script("reserve_risk.jl", "--years", "1")
+  @test r.status == 2
+  @test occursin("usage:", r.err)
 end

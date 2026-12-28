@@ -47,20 +47,21 @@ starting with `#`, and empty lines, are skipped. The `origin_year` column is
 read past and not stored.
 """
 function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
-  lines = filter(l -> !isempty(l) && !startswith(l, "#"), strip.(collect(eachline(path))))
+  lines = data_lines(path; comments = true)
   isempty(lines) && throw(ArgumentError("$path is empty"))
-  header = strip.(split(lines[1], ','))
+  header = strip.(split(lines[1][2], ','))
   header[1] == "origin_year" ||
     throw(ArgumentError("$path: the header must start with origin_year"))
   nc = length(header) - 1
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
   for i in 1:nr
-    f = strip.(split(lines[i + 1], ','))
+    ln, l = lines[i + 1]
+    f = strip.(split(l, ','))
     length(f) == nc + 1 ||
-      throw(ArgumentError("$path: line $(i + 1) has $(length(f)) fields, expected $(nc + 1)"))
+      throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected $(nc + 1)"))
     for k in 1:nc
-      isempty(f[k + 1]) || (m[i, k] = parse(Float64, f[k + 1]))
+      isempty(f[k + 1]) || (m[i, k] = parse_cell(Float64, path, ln, k + 1, header[k + 1], f[k + 1]))
     end
   end
   Triangle(m; tail = tail)
@@ -283,16 +284,22 @@ end
 # ---------------------------------------------------------------------------
 
 # Calendar year => claims inflation rate, from a file with the header
-# `calendar_year,rate`.
+# `calendar_year,rate`. A cell that is not a number, a repeated year, and a rate
+# that is not finite or is -1 or less are refused, naming the file and line.
 function read_rates(path::AbstractString)::Dict{Int, Float64}
-  lines = filter(l -> !isempty(l) && !startswith(l, "#"), strip.(collect(eachline(path))))
-  (!isempty(lines) && strip.(split(lines[1], ',')) == ["calendar_year", "rate"]) ||
+  lines = data_lines(path; comments = true)
+  (!isempty(lines) && strip.(split(lines[1][2], ',')) == ["calendar_year", "rate"]) ||
     throw(ArgumentError("$path: the header must be calendar_year,rate"))
   r = Dict{Int, Float64}()
-  for l in lines[2:end]
+  for (ln, l) in lines[2:end]
     f = strip.(split(l, ','))
-    length(f) == 2 || throw(ArgumentError("$path: bad line $l"))
-    r[parse(Int, f[1])] = parse(Float64, f[2])
+    length(f) == 2 || throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected 2"))
+    year = parse_cell(Int, path, ln, 1, "calendar_year", f[1])
+    rate = parse_cell(Float64, path, ln, 2, "rate", f[2])
+    haskey(r, year) && throw(ArgumentError("$path: line $ln repeats calendar year $year"))
+    (isfinite(rate) && rate > -1) ||
+      throw(ArgumentError("$path: line $ln: the rate must be a finite number above -1, got $(f[2])"))
+    r[year] = rate
   end
   r
 end

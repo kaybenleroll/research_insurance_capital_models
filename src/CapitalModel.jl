@@ -40,6 +40,29 @@ struct Years
   end
 end
 
+# The lines of the file at `path` that hold data, each with its line number in
+# the file (counting from 1, blank and comment lines included) and stripped of
+# surrounding space. Empty lines are dropped, and with `comments`, lines
+# starting with `#` too.
+function data_lines(path::AbstractString; comments::Bool = false)
+  out = Tuple{Int, String}[]
+  for (n, l) in enumerate(eachline(path))
+    s = strip(l)
+    (isempty(s) || (comments && startswith(s, "#"))) || push!(out, (n, String(s)))
+  end
+  out
+end
+
+# The number in one field of a data file. Throws an `ArgumentError` naming the
+# file, its line, the column (counted from 1) with its header name, and the text.
+function parse_cell(::Type{T}, path::AbstractString, line::Integer, column::Integer,
+                    name::AbstractString, text::AbstractString) where {T <: Real}
+  v = tryparse(T, text)
+  v === nothing || return v
+  what = T <: Integer ? "a whole number" : "a number"
+  throw(ArgumentError("$path: line $line, column $column ($name): \"$text\" is not $what"))
+end
+
 """
     read_years(path) -> Years
 
@@ -48,9 +71,9 @@ per simulated year. Class names may contain underscores. The `year` column is
 read past and not stored. Quoted fields are not supported.
 """
 function read_years(path::AbstractString)::Years
-  lines = filter(!isempty, strip.(collect(eachline(path))))
+  lines = data_lines(path)
   isempty(lines) && throw(ArgumentError("$path is empty"))
-  header = strip.(split(lines[1], ','))
+  header = strip.(split(lines[1][2], ','))
   nf = length(header)
   (header[1] == "year" && isodd(nf) && nf >= 3) ||
     throw(ArgumentError("$path: header must be year followed by <class>_gross, <class>_net pairs"))
@@ -69,12 +92,13 @@ function read_years(path::AbstractString)::Years
   gross = Matrix{Float64}(undef, nr, nc)
   net = Matrix{Float64}(undef, nr, nc)
   for i in 1:nr
-    f = strip.(split(lines[i + 1], ','))
+    ln, l = lines[i + 1]
+    f = strip.(split(l, ','))
     length(f) == nf ||
-      throw(ArgumentError("$path: line $(i + 1) has $(length(f)) fields, expected $nf"))
+      throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected $nf"))
     for j in 1:nc
-      gross[i, j] = parse(Float64, f[2j])
-      net[i, j] = parse(Float64, f[2j + 1])
+      gross[i, j] = parse_cell(Float64, path, ln, 2j, header[2j], f[2j])
+      net[i, j] = parse_cell(Float64, path, ln, 2j + 1, header[2j + 1], f[2j + 1])
     end
   end
   Years(classes, gross, net)

@@ -1210,3 +1210,72 @@ end
     @test isequal(s.liability.paid, r.liability.paid)
   end
 end
+
+# The message of the ArgumentError that f() throws, or nothing if it throws none.
+function refusal(f)
+  try
+    f()
+  catch e
+    e isa ArgumentError || rethrow()
+    return e.msg
+  end
+  nothing
+end
+
+@testset "read_years says where a bad cell is" begin
+  mktempdir() do d
+    p = joinpath(d, "y.csv")
+    write(p, "year,a_gross,a_net\n\n1,5,4\n\n2,6,abc\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5,", m) && occursin("column 3 (a_net)", m) && occursin("\"abc\"", m)
+    write(p, "year,a_gross,a_net\n\n1,x,4\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin("line 3,", m) && occursin("column 2 (a_gross)", m)
+    write(p, "year,a_gross,a_net\n1,5,4\n\n2,5\n")
+    m = refusal(() -> read_years(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 4 has 2 fields", m)
+    # The year column is read past
+    write(p, "year,a_gross,a_net\nfoo,5,4\n")
+    @test read_years(p).net == [4.0;;]
+  end
+end
+
+@testset "read_triangle says where a bad cell is" begin
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, "# c\n\norigin_year,paid_1,paid_2\n\n2000,1,2\n# c\n2001,xyz,\n")
+    m = refusal(() -> read_triangle(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 7,", m) && occursin("column 2 (paid_1)", m) && occursin("\"xyz\"", m)
+    write(p, "# c\norigin_year,paid_1,paid_2\n\n2000,1\n")
+    m = refusal(() -> read_triangle(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 4 has 2 fields", m)
+  end
+end
+
+@testset "read_rates says where a bad line is" begin
+  rates(p) = CapitalModel.read_rates(p)
+  mktempdir() do d
+    p = joinpath(d, "r.csv")
+    write(p, "# c\ncalendar_year,rate\n\n2000,0.1\n2001,pq\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5,", m) && occursin("column 2 (rate)", m) && occursin("\"pq\"", m)
+    write(p, "calendar_year,rate\n\nzz,0.1\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin("line 3,", m) && occursin("column 1 (calendar_year)", m) && occursin("\"zz\"", m)
+    write(p, "calendar_year,rate\n\n2000\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 3 has 1 fields", m)
+    # A repeated year
+    write(p, "# c\ncalendar_year,rate\n2000,0.1\n\n2000,0.2\n")
+    m = refusal(() -> rates(p))
+    @test m !== nothing && occursin(p, m) && occursin("line 5 repeats calendar year 2000", m)
+    # A rate of -1 or less, or not finite
+    for bad in ("-1", "-1.5", "NaN", "Inf")
+      write(p, "calendar_year,rate\n\n2000,$bad\n")
+      m = refusal(() -> rates(p))
+      @test m !== nothing && occursin(p, m) && occursin("line 3:", m) && occursin("above -1", m)
+    end
+    write(p, "calendar_year,rate\n2000,-0.5\n2001,0.02\n")
+    @test rates(p) == Dict(2000 => -0.5, 2001 => 0.02)
+  end
+end

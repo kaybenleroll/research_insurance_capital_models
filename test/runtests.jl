@@ -1681,3 +1681,35 @@ end
     @test draws(k) == x
   end
 end
+
+# ---------------------------------------------------------------------------
+# The confidence level, the discount multiplier and the carry-over, once each (#77)
+# ---------------------------------------------------------------------------
+
+@testset "confidence level, discount multiplier and carry-over" begin
+  M = CapitalModel
+  @test M.CONFIDENCE === 0.995
+  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  yr = run_model(a; years = 400, seed = 2, without = copy(M.RISKS))
+  total = vec(sum(yr.net; dims = 2))
+  s = Dict(M.capital_summary(a, yr))
+  @test s["var995"] == value_at_risk(total, M.CONFIDENCE)
+  @test s["tvar995"] == tail_value_at_risk(total, M.CONFIDENCE)
+  # The discount multiplier: (1 + expected inflation) / (1 + yield)
+  b = deepcopy(a)
+  b.entries["economy.expected_inflation"]["value"] = 0.03
+  b.entries["economy.yield"]["value"] = 0.05
+  @test M.discount_multiplier(b) == 1.03 / 1.05
+  @test M.discount_multiplier(b, 0.07) == 1.03 / 1.07
+  @test M.moved_multiplier(b, 2.0) == M.discount_multiplier(b, 0.05 + 2.0 / 100)
+  # The carry-over step: year t's factor is (1 + s)(1 + s c)...(1 + s c^(t - 1))
+  @test M.carried(1.0, 0.1, 0.5, 1) == 1.1
+  @test M.carried(1.1, 0.1, 0.5, 2) == 1.1 * 1.05
+  @test M.carried(2.0, 0.1, 0.5, 3) == 2.0 * 1.025
+  @test M.carried(1.0, 0.1, 0.0, 2) == 1.0
+  # Old claims and new business take the same factors
+  w = [0.5, 0.3, 0.2]
+  m1 = M.carried(1.0, 0.1, 0.5, 1); m2 = M.carried(m1, 0.1, 0.5, 2); m3 = M.carried(m2, 0.1, 0.5, 3)
+  @test M.new_business_excess(w, 0.1, 0.5) ≈ 0.5 * (m1 - 1) + 0.3 * (m2 - 1) + 0.2 * (m3 - 1)
+  @test M.discounted_value(w, 0.1, 1.0, 0.5) ≈ 0.5 * m1 + 0.3 * m2 + 0.2 * m3
+end

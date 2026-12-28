@@ -74,7 +74,7 @@ function main(args)
   println(HEADER)
   f(x) = CapitalModel.fixed(x, 3)
   for (c, v, res, fsd, x) in rows
-    println(join([c, v, f(res), f(fsd), f(sd(x)), f(mean(x)), f(value_at_risk(x, 0.995))], ","))
+    println(join([c, v, f(res), f(fsd), f(sd(x)), f(mean(x)), f(value_at_risk(x, CapitalModel.CONFIDENCE))], ","))
   end
 end
 

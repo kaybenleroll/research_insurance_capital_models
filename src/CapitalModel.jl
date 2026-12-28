@@ -106,6 +106,12 @@ end
 
 const TOL = 1e-9
 
+# The confidence level of the model's headline figures, 99.5%. `capital_summary`
+# and `simulation_range` use it, and so do the scripts. Their output keys
+# (`var995`, `tvar995`, `allocated_tvar995_<column>` and the like) name the
+# level, so a change here means renaming them, and the scripts that read them.
+const CONFIDENCE = 0.995
+
 # Number of years in the tail, n(1 - p), snapped to a whole number when
 # floating-point error has moved it just off one (20 * (1 - 0.9) is 1.9999999999999996).
 function tail_count(n::Integer, p::Real)
@@ -774,6 +780,17 @@ end
 # Reserves in the model: link, inflate, value (docs/capital-models.md section 6.4)
 # ---------------------------------------------------------------------------
 
+# The running inflation factor of payment year `t`, from `m`, year t - 1's
+# (1 for t = 1): m (1 + s c^(t - 1)), with the year's surprise `s` and the
+# carry-over `c`. Year t's factor is so (1 + s)(1 + s c)...(1 + s c^(t - 1)),
+# for old claims (`discounted_value`) and new business (`new_business_excess`) alike.
+carried(m::Float64, s::Float64, c::Float64, t::Integer) = m * (1 + s * c^(t - 1))
+
+# The yearly multiplier of a payment's value: (1 + expected inflation) /
+# (1 + `yield`), by default the assumed `economy.yield`.
+discount_multiplier(a::Assumptions, yield::Real = num(a, "economy.yield")) =
+  (1 + num(a, "economy.expected_inflation")) / (1 + yield)
+
 # The value of `payments` (year t's falling mid-year t) with yearly multiplier
 # `g` = (1 + expected inflation) / (1 + yield), a surprise `s` and a carry-over
 # `c`: year t's payment is multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)).
@@ -781,7 +798,7 @@ function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float
   m = 1.0
   v = 0.0
   for (t, x) in enumerate(payments)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     v += x * m * g^(t - 0.5)
   end
   v
@@ -796,7 +813,7 @@ function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float
   m = 1.0
   v = 0.0
   for (t, x) in enumerate(payments)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     v += x * m * (t == 1 ? g^0.5 : g * h^(t - 1.5))
   end
   v
@@ -807,7 +824,7 @@ end
 function moved_multiplier(a::Assumptions, dy::Real)
   y = num(a, "economy.yield") + dy / 100
   y > -1 || throw(ArgumentError("the yield after a change of $dy points must be above -100%, got $(100y)%"))
-  (1 + num(a, "economy.expected_inflation")) / (1 + y)
+  discount_multiplier(a, y)
 end
 
 """
@@ -833,7 +850,7 @@ Throws an `ArgumentError` for a surprise of -1 or less, or a new yield of
 function value_payments(a::Assumptions, payments::AbstractVector{<:Real}; surprise::Real = 0.0,
                         yield_change::Real = 0.0)
   surprise > -1 || throw(ArgumentError("surprise must be above -1, got $surprise"))
-  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  g = discount_multiplier(a)
   c = num(a, "economy.inflation.carry_over")
   yield_change == 0 && return discounted_value(payments, Float64(surprise), g, c)
   discounted_value(payments, Float64(surprise), g, c, moved_multiplier(a, yield_change))
@@ -1008,7 +1025,7 @@ reserve_link_rng(seed, class) =
 function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
                          seed::Integer, ntasks::Integer, dy = nothing, reserves)
   r = reserves
-  g = (1 + num(a, "economy.expected_inflation")) / (1 + num(a, "economy.yield"))
+  g = discount_multiplier(a)
   c = num(a, "economy.inflation.carry_over")
   out = zeros(years, 2)
   h = dy === nothing ? nothing : [moved_multiplier(a, d) for d in dy]
@@ -1125,7 +1142,7 @@ function new_business_excess(w::AbstractVector{<:Real}, s::Float64, c::Float64)
   m = 1.0
   e = 0.0
   for (t, x) in enumerate(w)
-    m *= 1 + s * c^(t - 1)
+    m = carried(m, s, c, t)
     e += x * (m - 1)
   end
   e
@@ -1154,9 +1171,10 @@ unknown name in `without` throws an `ArgumentError`.
 
 Unless `"reserve"` is in `without`, two more columns follow the classes, named
 `reserve_property` and `reserve_liability`. Each holds the one-year loss on
-that class's reserves: the start-of-year value (`value_payments`) of the
-`simulate_reserve` row, less the value of the expected payments. Each row is
-linked to its class's gross loss before inflation by a Gaussian link of
+that class's reserves: the start-of-year value of the `simulate_reserve` row,
+less that of the expected payments, each valued as `value_payments` values
+payments (by `discounted_value`, with the same multiplier and carry-over).
+Each row is linked to its class's gross loss before inflation by a Gaussian link of
 `link.reserve_<class>.rho`, then valued with that year's inflation surprise
 (`factor - 1`). Old claims have no cover, so gross equals net.
 
@@ -1289,7 +1307,7 @@ order of `y.classes`, and the plan's and the model's loss ratios by class.
 premium is the sum over the columns present.
 """
 function capital_summary(a::Assumptions, y::Years; cover::Bool = true)
-  p = 0.995
+  p = CONFIDENCE
   premiums = column_premiums(a, y.classes; cover = cover)
   total = vec(sum(y.net; dims = 2))
   al = allocated_capital(y.net, premiums, p)
@@ -1367,7 +1385,7 @@ function simulation_range(a::Assumptions; years::Integer, seed::Integer,
                           reserves = load_reserves(a))
   batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
   check_without(without)
-  p = 0.995
+  p = CONFIDENCE
   vs = Float64[]
   ts = Float64[]
   for s in seed:(seed + batches - 1)

@@ -1,7 +1,7 @@
 # Assumptions of the invented insurer, one table per value
 # (docs/capital-models.md sections 6.1, 6.2, 9.7 and 11.3).
 # Every value is invented: none comes from real data. Money is in GBP millions.
-# `load_assumptions` in src/CapitalModel.jl reads and checks this file.
+# `load_assumptions` in src/assumptions.jl reads and checks this file.
 
 [[assumption]]
 id = "own_funds"

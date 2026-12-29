@@ -1400,6 +1400,15 @@ t = vec(sum(y.net, dims = 2))
     end
   end
 
+  @testset "premium count, measure and link_order length refusals" begin
+    @test refusal(() -> allocated_var_capital(ones(4, 2), [1.0], 0.5)) == "need one premium per class"
+    @test refusal(() -> required_capital([1.0, 2.0], 0, 0.5; measure = :foo)) == "measure must be :tvar or :var, got :foo"
+    for (x2, s) in (([1.0, 2.0, 3.0], ones(2, 2)), ([1.0, 2.0], ones(3, 2)))
+      @test refusal(() -> CapitalModel.link_order([1.0, 2.0], x2, s)) ==
+            "link_order needs equal lengths, got 2, $(length(x2)) and $(size(s, 1))"
+    end
+  end
+
   @testset "read_triangle and read_rates refuse a bad layout" begin
     mktempdir() do d
       p = joinpath(d, "t.csv")

@@ -2,6 +2,8 @@
 # ending in another year, constructor errors start with the file path (a bad tail
 # does not), `last` and the calendar-year `c` are gone or explained, and the tests
 # fail when read_triangle or restate is as before.
+# The tests must also make each refusal the criteria list, seen by watching their
+# calls of read_triangle and restate and reading the file or rates given.
 # Names the builder must use: read_triangle, restate (both as before).
 include("kit.jl")
 using CapitalModel
@@ -45,5 +47,52 @@ if binds(body, :last) || binds(body, :c)
 end
 
 root = instantiate(tree("HEAD"))
+watch = raw"""
+function faults_(p, k)
+  l = [strip.(split(s, ',')) for s in eachline(p) if !isempty(strip(s)) && !startswith(strip(s), "#")]
+  length(l) > 1 || return String[]
+  rows = l[2:end]
+  y = [tryparse(Int, r[1]) for r in rows]
+  out = String[]
+  if any(isnothing, y)
+    push!(out, "a year that is not whole")
+  elseif !allunique(y)
+    push!(out, "a repeated year")
+  elseif !issorted(y)
+    push!(out, "years out of order")
+  elseif any(!=(1), diff(y))
+    push!(out, "a gap in the years")
+  end
+  any(c -> startswith(c, "-"), [c for r in rows for c in r[2:end]]) && push!(out, "a negative cell")
+  length(rows) == length(l[1]) - 1 || push!(out, "a non-square table")
+  get(k, :tail, 1) < 1 && push!(out, "a bad tail")
+  out
+end
+function read_triangle_w_(p; k...)
+  found = try faults_(p, k) catch; String[] end
+  what = isempty(found) ? "good" : join(found, "&")
+  outcome_("read_triangle|" * what, () -> CapitalModel.read_triangle(p; k...); path = String(p))
+end
+# Whether the rates end before or after the triangle's latest origin year, which
+# is the one end at which restate accepts them.
+function side_(t, rates)
+  lo, hi = extrema(keys(rates))
+  ok = [d for d in -30:30 if (try CapitalModel.restate(t, Dict(y => 0.0 for y in (lo - 50):(hi + d))); true catch; false end)]
+  length(ok) == 1 || return "either"
+  ok[1] > 0 ? "before" : ok[1] < 0 ? "after" : "at"
+end
+restate_w_(t, rates) = outcome_("restate|" * side_(t, rates), () -> CapitalModel.restate(t, rates))
+"""
+seen = watched(watch, :read_triangle, :restate)
+refused(fault) = any(s -> (p = split(s, '|'); p[1] == "read_triangle" && fault in split(p[2], '&') && p[3] == "err named"), seen)
+for fault in ("years out of order", "a gap in the years", "a repeated year", "a year that is not whole",
+              "a negative cell", "a non-square table")
+  need(refused(fault), "no test sees read_triangle refuse ", fault, " with an error naming the file")
+end
+need("read_triangle|a bad tail|err unnamed" in seen, "no test sees a bad tail refused without the file's name")
+for side in ("before", "after")
+  need(any(startswith("restate|$side|err"), seen), "no test sees restate refuse rates ending ", side, " the latest origin year")
+end
+push!(PASSED, root)      # the watched run has just passed them
 must_fail(root, base_defs("src/Reserving.jl", :read_triangle), "read_triangle is as before")
 must_fail(root, base_defs("src/Reserving.jl", :restate), "restate is as before")

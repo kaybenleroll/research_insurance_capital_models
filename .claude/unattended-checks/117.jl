@@ -1,5 +1,6 @@
 # Proves #117: the five data-only testset names are gone, the four subjects of the
-# run-summary testset are apart, the risk testsets are nested, the pinned figures
+# run-summary testset are apart, each of the four risk testsets (found by what it
+# calls) is divided into named nested testsets, the pinned figures
 # say where they come from (naming README), y and t and isdefined are gone, a
 # one-thread run fails naming the fix, and README states the requirement.
 # A testset nested in one whose own body calls run_script or script_run is part of
@@ -25,8 +26,24 @@ end
 for n in subjects
   need(any(s -> !in_script(s) && uses(s) == [n], all_), "no testset of its own for ", n)
 end
-nested = count(s -> count(d -> !isempty(title(d)), direct(s.args[end])) >= 2, [s for (_, t) in others for s in testsets(t)])
-need(nested >= 4, "only ", nested, " testsets are divided into named nested testsets; four risk testsets must be")
+# Each of the four risk testsets, found by what it calls, whatever its name. A
+# testset which makes the telling call of two of them (a wrapper) is neither.
+telling = [:merz_wuthrich_errors, :bond_loss, :default_losses, :operational_cost]
+calls(s, n) = has(s, y -> iscall(y, n))
+about(s, k) = calls(s, k) && !any(o -> o !== k && calls(s, o), telling) &&
+  (k !== :merz_wuthrich_errors || calls(s, :run_model)) &&
+  (k !== :default_losses || !(calls(s, :yield_changes) || calls(s, :operational_losses)))
+asserts(x) = length(allnodes(x, istestmacro))
+function divided(s)
+  named = [d for d in direct(s.args[end]) if !isempty(title(d)) && asserts(d) > 0]
+  length(named) >= 2 && 2 * sum(asserts, named) >= asserts(s)
+end
+for (what, k) in ("reserve risk in the model" => :merz_wuthrich_errors, "market risk" => :bond_loss,
+                  "reinsurer default" => :default_losses, "operational risk" => :operational_cost)
+  need(any(s -> title(s) != "CapitalModel" && about(s, k) && divided(s), [s for (_, t) in others for s in testsets(t)]),
+       "the testset of ", what, " (it calls ", k, ") is not divided into at least two named nested testsets ",
+       "which hold at least half of its assertions")
+end
 
 for figure in ("\"required_capital_var995\" => 109.4", "30.000, 3.000, 3.395")
   found = false

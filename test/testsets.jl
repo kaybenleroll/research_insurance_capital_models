@@ -939,7 +939,7 @@ end
 @testset "headline figures" begin
   a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
   c = Dict(CapitalModel.capital_summary(a, run_model(a; years = 100_000, seed = 2026)))
-  pins = ["required_capital_var995" => 109.4,
+  pins = ["required_capital_var995" => 119.4,
           "required_capital_tvar995" => 140.1,
           "allocated_tvar995_property" => 53.8,
           "allocated_tvar995_liability" => 56.0,

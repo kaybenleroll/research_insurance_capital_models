@@ -51,7 +51,7 @@ function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
   isempty(lines) && throw(ArgumentError("$path is empty"))
   header = strip.(split(lines[1][2], ','))
   header[1] == "origin_year" ||
-    throw(ArgumentError("$path: the header must start with origin_year"))
+    throw(ArgumentError("$path: line $(lines[1][1]): the header must start with origin_year"))
   nc = length(header) - 1
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
@@ -288,8 +288,10 @@ end
 # that is not finite or is -1 or less are refused, naming the file and line.
 function read_rates(path::AbstractString)::Dict{Int, Float64}
   lines = data_lines(path; comments = true)
-  (!isempty(lines) && strip.(split(lines[1][2], ',')) == ["calendar_year", "rate"]) ||
-    throw(ArgumentError("$path: the header must be calendar_year,rate"))
+  # A file with no header line has no line number to give.
+  isempty(lines) && throw(ArgumentError("$path: the header must be calendar_year,rate"))
+  strip.(split(lines[1][2], ',')) == ["calendar_year", "rate"] ||
+    throw(ArgumentError("$path: line $(lines[1][1]): the header must be calendar_year,rate"))
   r = Dict{Int, Float64}()
   for (ln, l) in lines[2:end]
     f = strip.(split(l, ','))

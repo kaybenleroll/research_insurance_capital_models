@@ -61,7 +61,7 @@ function read_years(path::AbstractString)::Years
   header = strip.(split(lines[1][2], ','))
   nf = length(header)
   (header[1] == "year" && isodd(nf) && nf >= 3) ||
-    throw(ArgumentError("$path: header must be year followed by <class>_gross, <class>_net pairs"))
+    throw(ArgumentError("$path: line $(lines[1][1]): header must be year followed by <class>_gross, <class>_net pairs"))
   nc = (nf - 1) ÷ 2
   classes = String[]
   for j in 1:nc

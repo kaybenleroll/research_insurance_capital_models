@@ -1374,8 +1374,10 @@ t = vec(sum(y.net, dims = 2))
       end
       for text in ("yr,a_gross,a_net\n1,5,4\n", "year,a_gross\n1,5\n", "year\n1\n")
         write(p, text)
-        @test refusal(() -> read_years(p)) == "$p: header must be year followed by <class>_gross, <class>_net pairs"
+        @test refusal(() -> read_years(p)) == "$p: line 1: header must be year followed by <class>_gross, <class>_net pairs"
       end
+      write(p, "\n  \nyr,a_gross,a_net\n1,5,4\n")
+      @test refusal(() -> read_years(p)) == "$p: line 3: header must be year followed by <class>_gross, <class>_net pairs"
       write(p, "year,a_gross,a_nett\n1,5,4\n")
       @test refusal(() -> read_years(p)) == "$p: columns 2 and 3 must end in _gross and _net"
       write(p, "year,a_gross,a_net,b_net,b_gross\n1,5,4,3,3\n")
@@ -1400,6 +1402,15 @@ t = vec(sum(y.net, dims = 2))
     end
   end
 
+  @testset "premium count, measure and link_order length refusals" begin
+    @test refusal(() -> allocated_var_capital(ones(4, 2), [1.0], 0.5)) == "need one premium per class"
+    @test refusal(() -> required_capital([1.0, 2.0], 0, 0.5; measure = :foo)) == "measure must be :tvar or :var, got :foo"
+    for (x2, s) in (([1.0, 2.0, 3.0], ones(2, 2)), ([1.0, 2.0], ones(3, 2)))
+      @test refusal(() -> CapitalModel.link_order([1.0, 2.0], x2, s)) ==
+            "link_order needs equal lengths, got 2, $(length(x2)) and $(size(s, 1))"
+    end
+  end
+
   @testset "read_triangle and read_rates refuse a bad layout" begin
     mktempdir() do d
       p = joinpath(d, "t.csv")
@@ -1407,10 +1418,16 @@ t = vec(sum(y.net, dims = 2))
         write(p, text); @test refusal(() -> read_triangle(p)) == "$p is empty"
       end
       write(p, "year,paid_1,paid_2\n2000,1,2\n2001,1,\n")
-      @test refusal(() -> read_triangle(p)) == "$p: the header must start with origin_year"
+      @test refusal(() -> read_triangle(p)) == "$p: line 1: the header must start with origin_year"
+      write(p, "# a comment\n\nyear,paid_1,paid_2\n2000,1,2\n2001,1,\n")
+      @test refusal(() -> read_triangle(p)) == "$p: line 3: the header must start with origin_year"
       rates(q) = CapitalModel.read_rates(q)
-      for text in ("", "# a comment\n", "year,rate\n2000,0.1\n", "calendar_year,rate,note\n2000,0.1,x\n")
+      for text in ("", "# a comment\n")
         write(p, text); @test refusal(() -> rates(p)) == "$p: the header must be calendar_year,rate"
+      end
+      for (text, ln) in ("year,rate\n2000,0.1\n" => 1, "calendar_year,rate,note\n2000,0.1,x\n" => 1,
+                         "# a comment\n\nyear,rate\n2000,0.1\n" => 3)
+        write(p, text); @test refusal(() -> rates(p)) == "$p: line $ln: the header must be calendar_year,rate"
       end
       write(p, "calendar_year,rate\n2000,0.1,5\n")
       @test refusal(() -> rates(p)) == "$p: line 2 has 3 fields, expected 2"

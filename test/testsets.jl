@@ -1073,38 +1073,58 @@ end
 # The assumptions that the scripts read
 script_assumptions() = load_assumptions(joinpath(pkgdir(CapitalModel), "data", "assumptions.toml"))
 
+# The script runs that the testsets below check are started together, each in a
+# process of its own, at most as many at a time as the tests have threads. Each
+# testset then waits for its own runs, so a failure is reported under its script.
+# Only the run_model.jl run with --out writes files, into a new directory.
+run_out = joinpath(mktempdir(), "run")
+script_slots = Base.Semaphore(Threads.nthreads())
+script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script_slots)) for call in (
+  ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out),
+  ("run_model.jl", "--years", "x"),
+  ("compare_links.jl", "--table"),
+  ("compare_links.jl", "--years", "200", "--seed", "1"),
+  ("compare_links.jl", "--bogus"),
+  ("reserve_risk.jl", "--years", "200", "--seed", "1"),
+  ("reserve_risk.jl", "--years", "1"),
+  ("compare_links.jl", "--table", "--years", "10"),
+  ("compare_links.jl", "--years", "10", "--table"),
+  ("compare_links.jl", "--table", "--seed", "3"),
+  ("compare_links.jl", "--seed", "3", "--table")))
+
+# The result of one of the runs started above
+script_run(call...) = fetch(script_runs[call])
+
 @testset "scripts/run_model.jl" begin
   a = script_assumptions()
   n = 200
-  mktempdir() do d
-    dir = joinpath(d, "run")
-    r = run_script("run_model.jl", "--years", string(n), "--seed", "1", "--out", dir)
-    @test r.status == 0
-    # One `key value` line per figure of the summary, then the four ends of the ranges
-    ref = run_model(a; years = n, seed = 1)
-    names_ = [first.(CapitalModel.capital_summary(a, ref)); "var995_low"; "var995_high"; "tvar995_low"; "tvar995_high"]
-    lines = split(chomp(r.out), '\n')
-    @test length(lines) == length(names_)
-    @test first.(split.(lines, ' ')) == names_
-    @test all(l -> occursin(r"^[a-z0-9_]+ -?[0-9]+\.[0-9]{3}$", l), lines)
-    # years.csv: a header with a gross and a net column per class, then every simulated year
-    @test split(readline(joinpath(dir, "years.csv")), ',') ==
-          ["year"; [c * s for c in ref.classes for s in ("_gross", "_net")]]
-    @test countlines(joinpath(dir, "years.csv")) == n + 1
-    # run.toml: what is needed to repeat the run, and the hashes of the data files
-    meta = TOML.parsefile(joinpath(dir, "run.toml"))
-    @test sort(collect(keys(meta))) == sort(["years", "seed", "link", "cover", "without", "julia_version",
-      "code_version", "image", "assumptions_sha256", "triangle_property_sha256",
-      "triangle_liability_sha256", "claims_inflation_sha256"])
-    @test meta["years"] == n && meta["seed"] == 1 && meta["cover"] == true && meta["without"] == []
-    @test meta["link"] == CapitalModel.link_spec(CapitalModel.assumed_link(a))
-    @test meta["julia_version"] == string(VERSION)
-    for f in ("assumptions.toml", "triangle_property.csv", "triangle_liability.csv", "claims_inflation.csv")
-      @test meta[first(splitext(f)) * "_sha256"] == bytes2hex(sha256(read(joinpath(pkgdir(CapitalModel), "data", f))))
-    end
+  dir = run_out
+  r = script_run("run_model.jl", "--years", string(n), "--seed", "1", "--out", dir)
+  @test r.status == 0
+  # One `key value` line per figure of the summary, then the four ends of the ranges
+  ref = run_model(a; years = n, seed = 1)
+  names_ = [first.(CapitalModel.capital_summary(a, ref)); "var995_low"; "var995_high"; "tvar995_low"; "tvar995_high"]
+  lines = split(chomp(r.out), '\n')
+  @test length(lines) == length(names_)
+  @test first.(split.(lines, ' ')) == names_
+  @test all(l -> occursin(r"^[a-z0-9_]+ -?[0-9]+\.[0-9]{3}$", l), lines)
+  # years.csv: a header with a gross and a net column per class, then every simulated year
+  @test split(readline(joinpath(dir, "years.csv")), ',') ==
+        ["year"; [c * s for c in ref.classes for s in ("_gross", "_net")]]
+  @test countlines(joinpath(dir, "years.csv")) == n + 1
+  # run.toml: what is needed to repeat the run, and the hashes of the data files
+  meta = TOML.parsefile(joinpath(dir, "run.toml"))
+  @test sort(collect(keys(meta))) == sort(["years", "seed", "link", "cover", "without", "julia_version",
+    "code_version", "image", "assumptions_sha256", "triangle_property_sha256",
+    "triangle_liability_sha256", "claims_inflation_sha256"])
+  @test meta["years"] == n && meta["seed"] == 1 && meta["cover"] == true && meta["without"] == []
+  @test meta["link"] == CapitalModel.link_spec(CapitalModel.assumed_link(a))
+  @test meta["julia_version"] == string(VERSION)
+  for f in ("assumptions.toml", "triangle_property.csv", "triangle_liability.csv", "claims_inflation.csv")
+    @test meta[first(splitext(f)) * "_sha256"] == bytes2hex(sha256(read(joinpath(pkgdir(CapitalModel), "data", f))))
   end
   # A usage error exits with status 2 and prints the usage
-  r = run_script("run_model.jl", "--years", "x")
+  r = script_run("run_model.jl", "--years", "x")
   @test r.status == 2
   @test occursin("usage:", r.err)
 end
@@ -1112,7 +1132,7 @@ end
 @testset "scripts/compare_links.jl" begin
   header = "link,measure,required_capital,property,liability,property_standalone,liability_standalone"
   # The twenty-year table at 90%; its first row is the figures of "Twenty years"
-  r = run_script("compare_links.jl", "--table")
+  r = script_run("compare_links.jl", "--table")
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == header
@@ -1121,7 +1141,7 @@ end
   @test all(l -> length(split(l, ',')) == 7 && split(l, ',')[2] == "tvar90", lines[2:end])
   @test lines[2] == "table,tvar90,39.5,24.0,15.5,80.0,67.5"
   # One model run per link, each read at three measures
-  r = run_script("compare_links.jl", "--years", "200", "--seed", "1")
+  r = script_run("compare_links.jl", "--years", "200", "--seed", "1")
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == header
@@ -1131,14 +1151,14 @@ end
         [(l, m) for l in links for m in ("tvar90", "tvar995", "var995")]
   @test all(l -> length(split(l, ',')) == 7, lines[2:end])
   # A usage error exits with status 2 and prints the usage
-  r = run_script("compare_links.jl", "--bogus")
+  r = script_run("compare_links.jl", "--bogus")
   @test r.status == 2
   @test occursin("usage:", r.err)
 end
 
 @testset "scripts/reserve_risk.jl" begin
   res = load_reserves(script_assumptions())
-  r = run_script("reserve_risk.jl", "--years", "200", "--seed", "1")
+  r = script_run("reserve_risk.jl", "--years", "200", "--seed", "1")
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == "class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995"
@@ -1158,7 +1178,7 @@ end
     @test abs(num(rows[4 + k], 4) - hypot(num(rows[k], 4), num(rows[2 + k], 4))) <= 0.002
   end
   # A usage error exits with status 2 and prints the usage
-  r = run_script("reserve_risk.jl", "--years", "1")
+  r = script_run("reserve_risk.jl", "--years", "1")
   @test r.status == 2
   @test occursin("usage:", r.err)
 end
@@ -1273,7 +1293,7 @@ end
 @testset "compare_links.jl refuses --table with --years or --seed" begin
   for args in (["--table", "--years", "10"], ["--years", "10", "--table"],
                ["--table", "--seed", "3"], ["--seed", "3", "--table"])
-    r = run_script("compare_links.jl", args...)
+    r = script_run("compare_links.jl", args...)
     @test r.status == 2
     i = findfirst("usage:", r.err)
     @test i !== nothing && occursin("alternatives", r.err[1:first(i) - 1]) && occursin("--table", r.err[1:first(i) - 1])

@@ -1,5 +1,5 @@
 {
-  "test_command": "if [ -f Project.toml ]; then julia --project=. --threads=4 -e 'using Pkg; Pkg.instantiate(); Pkg.test()'; else julia --version; fi",
+  "test_command": "julia --project=. --threads=4 -e 'using Pkg; Pkg.instantiate(); Pkg.test()'",
   "require": {
     "required_checks": false,
     "enforce_admins": false

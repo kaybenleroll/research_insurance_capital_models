@@ -8,6 +8,26 @@ The work is done in Julia, as a package called `CapitalModel` (`Project.toml`,
 with the exact versions pinned in `Manifest.toml`). The code lives in `src/`
 and the tests in `test/`.
 
+`src/CapitalModel.jl` declares the module, its exports and imports, and
+`in_tasks`, which splits a run's rows over tasks. It includes one file per
+part of the model, in this order:
+
+- `src/years.jl`: simulated years of loss and reading data files
+- `src/measures.jl`: VaR, TVaR, required capital and its allocation
+- `src/reinsurance.jl`: the property catastrophe layer
+- `src/random.jl`: seeded random draws used across the model
+- `src/links.jl`: links between the classes
+- `src/assumptions.jl`: reading and checking `data/assumptions.toml`
+- `src/losses.jl`: gross losses by class
+- `src/inflation.jl`: shared claims inflation
+- `src/Reserving.jl`: reserving methods and reserve risk
+- `src/reserves_in_model.jl`: valuing the reserves within a run
+- `src/market_risk.jl`, `src/reinsurer_default.jl`, `src/operational_risk.jl`:
+  the other risks
+- `src/run.jl`: one whole run, `run_model`
+- `src/output.jl`: writing and summarising a run
+- `src/simulation_error.jl`: the range of the 99.5% figures over seeds
+
 ## Status
 
 A first, small model of premium risk on next year's business and reserve risk

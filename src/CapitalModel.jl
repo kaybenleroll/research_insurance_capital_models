@@ -49,5 +49,6 @@ include("operational_risk.jl")
 include("run.jl")
 include("output.jl")
 include("simulation_error.jl")
+include("precompile.jl")
 
 end

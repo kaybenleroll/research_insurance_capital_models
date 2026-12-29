@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "3530efe1843c4932c04dfaab25a64738e0521eb9"
+project_hash = "7ce70b79602969df6ddce58797391886bbb59a51"
 
 [[deps.Accessors]]
 deps = ["CompositionsBase", "ConstructionBase", "Dates", "InverseFunctions", "MacroTools"]
@@ -41,7 +41,7 @@ uuid = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 version = "1.11.0"
 
 [[deps.CapitalModel]]
-deps = ["Distributions", "Random", "SHA", "TOML"]
+deps = ["Distributions", "PrecompileTools", "Random", "SHA", "TOML"]
 path = "."
 uuid = "6c1d9a52-3f0e-4b7a-9a2d-5e8f4c1b7a30"
 version = "0.1.0"

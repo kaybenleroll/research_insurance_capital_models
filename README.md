@@ -27,6 +27,8 @@ part of the model, in this order:
 - `src/run.jl`: one whole run, `run_model`
 - `src/output.jl`: writing and summarising a run
 - `src/simulation_error.jl`: the range of the 99.5% figures over seeds
+- `src/precompile.jl`: a small run made while the package is precompiled, so
+  that later runs do not compile the common paths again
 
 ## Status
 
@@ -55,6 +57,11 @@ Tests use Julia's standard `Test` library and run with `Pkg.test()`.
 Scripts run with `--threads=auto`, and receive the current commit as
 `CODE_VERSION` and the image name as `IMAGE`. Write script output under
 `out/`, which git ignores.
+
+`just run` keeps the code it compiles in the volume
+`insurance-capital-models-depot`, so only the first run after a change under
+`src/` or a rebuilt image compiles the package, which takes some seconds. A
+change under `data/` needs no rebuild.
 
 ## How the model works
 

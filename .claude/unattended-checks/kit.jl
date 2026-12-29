@@ -68,6 +68,44 @@ function base_defs(file, names...)
   """
 end
 
+# Run the tests of a copy, seeing the calls which the test code makes to `names`
+# (not those made inside src/); the tests must pass. `code` defines NAME_w_ for
+# each name, which the test code then calls, and notes what it saw with
+# outcome_. Returns the lines noted.
+function watched(code, names...)
+  log, root = tempname(), tree("HEAD")
+  qualified = Regex("\\b(?:CapitalModel|M)\\.(" * join(names, "|") * ")\\b")
+  for f in files(joinpath(root, "test"))
+    write(f, replace(read(f, String), qualified => s"\1_w_"))
+  end
+  prelude = """
+  import CapitalModel
+  import TOML
+  note_(s...) = open(io -> println(io, replace(string(s...), '\\n' => ' ')), $(repr(log)), "a")
+  # Notes "what|ok ..." or "what|err ..."; with a path, whether the error names it.
+  function outcome_(what, f; show_ = v -> "", path = nothing)
+    try
+      v = f(); note_(what, "|ok ", show_(v)); v
+    catch e
+      m = e isa ArgumentError ? e.msg : string(typeof(e))
+      note_(what, "|err ", path === nothing ? m : occursin(path, m) ? "named" : "unnamed")
+      rethrow()
+    end
+  end
+  """
+  bare = """
+  for n in $(repr(Symbol.(names)))
+    w = Symbol(n, :_w_)
+    Base.isexported(CapitalModel, n) && @eval \$n(a...; k...) = \$w(a...; k...)
+  end
+  """
+  runtests = joinpath(root, "test", "runtests.jl")
+  write(runtests, prelude * code * bare * read(runtests, String))
+  r = suite(root)
+  need(r.status == 0, "the tests fail while their calls are watched: ", tail_(r.out * r.err))
+  Set(isfile(log) ? readlines(log) : String[])
+end
+
 # The message of the ArgumentError from f(); nothing if f() returns.
 function msg(f)
   try

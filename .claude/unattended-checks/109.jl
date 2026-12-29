@@ -2,6 +2,8 @@
 # refused; an equal reinsurance premium and negative losses are accepted; and the
 # tests fail when any of that, or `fixed` on non-finite values, is undone.
 # `109.jl` checks behaviour, read_years and the premiums; `109.jl more` the rest.
+# `109.jl` also watches the tests' calls of read_years, load_assumptions and fixed:
+# each case the criteria list must be made, one by one.
 # Names the builder must use: read_years, load_assumptions, fixed (as before).
 include("kit.jl")
 using CapitalModel
@@ -41,6 +43,52 @@ if isempty(ARGS)
   for (x, s) in (Inf => "Inf", -Inf => "-Inf", NaN => "NaN")
     need(CapitalModel.fixed(x, 3) == s, "fixed(", x, ", 3) changed")
   end
+
+  watch = raw"""
+function read_years_w_(p)
+  what = String[]
+  try
+    l = [strip.(split(s, ',')) for s in eachline(p) if !isempty(strip(s))]
+    allunique(l[1]) || push!(what, "a repeated class")
+    v = [x for r in l[2:end] for x in (tryparse(Float64, c) for c in r[2:end]) if x !== nothing]
+    any(isnan, v) && push!(what, "NaN")
+    any(==(Inf), v) && push!(what, "Inf")
+    any(==(-Inf), v) && push!(what, "-Inf")
+    any(x -> isfinite(x) && x < 0, v) && push!(what, "negative")
+  catch
+  end
+  outcome_("read_years|" * join(what, "&"), () -> CapitalModel.read_years(p); path = String(p))
+end
+function load_assumptions_w_(p)
+  what = String[]
+  try
+    e = Dict(x["id"] => get(x, "value", nothing) for x in TOML.parsefile(p)["assumption"])
+    g, l, r = e["premium.property.gross"], e["premium.liability.gross"], e["reinsurance.property.premium"]
+    g <= 0 && push!(what, "property gross premium 0")
+    l <= 0 && push!(what, "liability gross premium 0")
+    g > 0 && r > g && push!(what, "reinsurance premium above gross")
+    g > 0 && r == g && push!(what, "reinsurance premium equal to gross")
+  catch
+  end
+  outcome_("load_assumptions|" * join(what, "&"), () -> CapitalModel.load_assumptions(p); path = String(p))
+end
+fixed_w_(x, d) = (isfinite(x) || note_("fixed|", x); CapitalModel.fixed(x, d))
+"""
+  seen = watched(watch, :read_years, :load_assumptions, :fixed)
+  made(f, case, outcome) = any(s -> (p = split(s, '|'); length(p) == 3 && p[1] == f && case in split(p[2], '&') && startswith(p[3], outcome)), seen)
+  for case in ("NaN", "Inf", "-Inf", "a repeated class")
+    need(made("read_years", case, "err named"), "no test sees read_years refuse ", case, " with an error naming the file")
+  end
+  need(made("read_years", "negative", "ok"), "no test sees read_years accept negative losses")
+  for case in ("property gross premium 0", "liability gross premium 0", "reinsurance premium above gross")
+    need(made("load_assumptions", case, "err named"), "no test sees load_assumptions refuse a ", case, " naming the file")
+  end
+  need(made("load_assumptions", "reinsurance premium equal to gross", "ok"),
+       "no test sees a reinsurance premium equal to the gross premium accepted")
+  for x in ("Inf", "-Inf", "NaN")
+    need("fixed|$x" in seen, "no test calls fixed with ", x)
+  end
+  push!(PASSED, root)      # the watched run has just passed them
 
   must_fail(root, base_defs("src/years.jl", :read_years), "read_years is as before")
   must_fail(root, base_defs("src/assumptions.jl", :load_assumptions, :check_entry, :check_value, :check_complete, :assumption_list) *

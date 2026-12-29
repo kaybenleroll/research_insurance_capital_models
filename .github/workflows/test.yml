@@ -1,0 +1,20 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the project image
+        run: docker build -t insurance-capital-models -f Containerfile .
+      - name: Run the tests in the image
+        run: docker run --rm -v "$PWD:/work" -w /work insurance-capital-models julia --project=. --threads=4 -e 'using Pkg; Pkg.test()'

@@ -1,6 +1,6 @@
 # Capital Models in General Insurance
 
-How much capital is enough for an insurer, and why should anyone believe the answer? This report follows that question from the simplest possible model, a table of twenty imagined years, to the way real models are built, regulated, used and doubted. It is written from a UK point of view, and describes the position as of 22 December 2026.
+How much capital is enough for an insurer, and why should anyone believe the answer? This report follows that question from the simplest possible model, a table of twenty imagined years, to the way real models are built, regulated, used and doubted. It is written from a UK point of view, and describes the position as of 22 December 2026, except that the passages about our own model date from 27 December 2026 or later.
 
 **What it covers.** Parts 1 to 3 explain what a capital model is, how a set of simulated futures becomes one figure, and which version of that figure UK rules demand. Part 4 describes what else the model is used for. Parts 5 to 8 show how one is built. Parts 9 and 10 are about keeping it credible, and about where models have fallen short. Part 11 asks what all this means for a model of our own.
 
@@ -14,7 +14,7 @@ How much capital is enough for an insurer, and why should anyone believe the ans
 - **Our own reasoning is marked.** Where a conclusion is ours and not a source's, the text says *(our inference)*.
 - **Guidance is attributed.** "Lloyd's expects" and "the PRA expects" report guidance; "must" is kept for rules. A § sign, or a section number inside a link, refers to the source. "Section 4.2" in plain text refers to this report.
 
-**How it was checked.** Once the text was written, its cited statements were compared with their sources and the example's figures were recalculated. The errors found were corrected. Section 9.7, on software, was added later. Its cited statements were then compared with their sources in a separate pass, and its program was run again and printed the figures shown. Some things could not be opened, or were not read in full:
+**How it was checked.** Once the text was written, its cited statements were compared with their sources and the example's figures were recalculated. The errors found were corrected. Section 9.7, on software, was added later. Its cited statements were then compared with their sources in a separate pass, and its program was run again and printed the figures shown. The passages about our own model, in the Summary and Part 11, were written after these checks, which therefore did not cover them. Some things could not be opened, or were not read in full:
 
 - **Textbooks.** The books by McNeil, Frey and Embrechts; Klugman, Panjer and Willmot; Embrechts, Klüppelberg and Mikosch; and Glasserman were not available. The standard results credited to them have not been checked against the books.
 - **Abstracts.** Three papers, marked in Appendix E, were read only in abstract.
@@ -135,7 +135,7 @@ Appendix E lists the points that remain open.
 
 **Where models fall short.** The most persistent error is hopeful profit. Assume that every loss in the example will be 5% lower, and expected profit rises by £4.0m while required capital falls by £6.5m. The PRA has raised the problem since 2018, and in June 2026 reported "systemic model drift". Other limits cannot be cured, only allowed for. Past surprises mostly came from something that was missing, not from something measured badly (Part 10).
 
-**What this means for a model of our own.** A first model now exists. It is written in Julia and runs in a container. Its purpose is to show how required capital, and its split between the classes, change when only the link between the classes changes, so it takes the first of the four shapes that Part 11 compares, a transparent teaching model. Part 11 lists what to settle first: the purpose, the balance sheet, the horizon, the risks and the data. It then compares the four shapes, namely a transparent teaching model, a one-year model of an invented UK insurer, a syndicate-style model with both horizons, and a deep study of one component.
+**What this means for a model of our own.** A first model now exists. It is written in Julia and runs in a container. Its purpose is to show how required capital, and its split between the classes, change when only the link between the classes changes, so it takes the first of the four shapes that Part 11 compares, a transparent teaching model. Apart from that link, the two classes share a claims inflation driver, which is on by default. Part 11 lists what to settle first: the purpose, the balance sheet, the horizon, the risks and the data. It then compares the four shapes, namely a transparent teaching model, a one-year model of an invented UK insurer, a syndicate-style model with both horizons, and a deep study of one component.
 
 ## Notation
 
@@ -1696,7 +1696,7 @@ The program also shows what a platform sells. The `seed` option makes the random
 | [Oasis][oasis] | BSD 3-clause | A framework for running catastrophe models from different suppliers |
 | Spreadsheets | Commercial, in the case of Excel | Familiar and easy to inspect. Lloyd's own Standard Model for new syndicates is one ([New Syndicate Guidance, section 6][lnsg]) |
 
-Section 11.2 considers which of these we might reuse. The surveys suggest that few firms run a whole capital model this way. They do not show how many use R or Python around a commercial platform, for fitting parameters or checking results, because they asked what the capital model itself runs on.
+Section 11.2 considers whether to write or reuse, and says what our own model does. The surveys suggest that few firms run a whole capital model this way. They do not show how many use R or Python around a commercial platform, for fitting parameters or checking results, because they asked what the capital model itself runs on.
 
 **How to choose.** No product is best for every firm, and we have tested none of them. These questions separate the options better than a list of features does. They are *our inference* from the rest of this report.
 
@@ -1817,7 +1817,7 @@ A pattern runs through this part. The errors that matter are seldom in the mathe
 
 *For a capital model of our own, what has to be decided first, and what could it reasonably be?*
 
-A first model now exists. It is a research exercise: a model written in Julia and run in a container. Its purpose is to show how required capital, and its split between the classes, change when only the link between the classes changes. That makes it the first of the four shapes in section 11.2, a transparent teaching model: two classes of business and one reinsurance layer, with reserve, market, default and operational risk beside the risk on next year's business, and every step open to view. No regulator will rely on it, so the permission and attestation of Part 9 do not arise. The harder question of that part does arise: why should anyone believe the result? This part sets out the decisions that come first, then four shapes such a model could take, then some habits that would suit any of them. It was written before the model, and keeps its comparison of the shapes, because the other three remain possible next steps. Where no source is given, what follows is *our inference* from the earlier parts.
+A first model now exists. It is a research exercise: a model written in Julia and run in a container. Its purpose is to show how required capital, and its split between the classes, change when only the link between the classes changes. That makes it the first of the four shapes in section 11.2, a transparent teaching model: two classes of business, which share a claims inflation driver by default, and one reinsurance layer, with reserve, market, default and operational risk beside the risk on next year's business, and every step open to view. No regulator will rely on it, so the permission and attestation of Part 9 do not arise. The harder question of that part does arise: why should anyone believe the result? This part sets out the decisions that come first, then four shapes such a model could take, then some habits that would suit any of them. It was written before the model, and keeps its comparison of the shapes, because the other three remain possible next steps. Where no source is given, what follows is *our inference* from the earlier parts.
 
 ### 11.1 Questions to Settle First
 
@@ -1875,14 +1875,14 @@ The shapes overlap. The same reinsurance function would serve the first three, a
 
 These cost little at the beginning and a good deal later. They apply to any of the four shapes.
 
-- **Make every run reproducible.** Record the code version, inputs, container image and seed with each result. The PRA expects firms to be able to reproduce a model's output from its documentation and inputs ([SS1/24, 2.14][ss124]). Parallel work needs particular care, because the random numbers must not depend on how the work is shared out. Our model gives each simulated year its own random number generator, keyed from the seed, so its results are the same on one thread or many. Section 9.7 shows an R program whose results likewise do not depend on the number of workers.
+- **Make every run reproducible.** Record the code version, inputs, container image and seed with each result. The PRA expects firms to be able to reproduce a model's output from its documentation and inputs ([SS1/24, 2.14][ss124]). Parallel work needs particular care, because the random numbers must not depend on how the work is shared out. Our model keys every random number generator from the seed. Losses and the other risks have a generator for each simulated year; the link between the classes has one for the whole run, and the link to reserves one for each class. None depends on how the threads share the work, so the results are the same on one thread or many. Section 9.7 shows an R program whose results likewise do not depend on the number of workers.
 - **Hold assumptions as data, not code.** Keep them in a table that the model reads, with a value, an owner, a reason, the alternatives considered and what would prove it wrong (section 8.2). Mark which are invented.
 - **Store every simulated year.** Keep it by class, gross and net, with its index (section 5.2). A hundred thousand years for twenty classes and three loss types comes to about 100 MB, so space is no reason to keep only a summary.
 - **Make sensitivities routine.** Changing an input, a seed or a copula, or switching off a driver, should be a setting and not a rewrite (section 9.4).
 - **Keep the plan's loss ratio and the model's apart,** with the reason for any gap written down (section 10.1). An invented insurer has a plan too, and its author has every chance to be hopeful.
 - **Test against known answers.** The twenty years in section 1.2 are ready-made: a correct engine given that table must return a 90% TVaR of £129.5m and required capital of £39.5m.
 
-One habit cannot be coded. Validation needs somebody other than the builder (section 9.3), and a small research project may not have one. If so, that belongs in the list of limitations printed beside every result.
+One habit cannot be coded. Validation needs somebody other than the builder (section 9.3), and a small research project may not have one. If so, that belongs in the model's list of limitations. Ours has had no independent validation, and the list of limitations in its README says so.
 
 This report began with a question in two halves: how much capital is enough, and why should anyone believe the answer? Any of the four shapes would produce numbers for the first half. The second is decided by what the model leaves out, who chose its inputs, and how easily a stranger could find out. Those can be settled before the first line of code is written.
 

@@ -1034,24 +1034,62 @@ end
 end
 
 # Run a script of the repository in a new Julia process, with the repository's
-# project, and return its exit status, standard output and standard error.
-function run_script(script, args...)
+# project, and return its exit status, standard output and standard error, and
+# whether it timed out. A script given by an absolute path is run from that path
+# (joinpath keeps an absolute last part). A run still going after `timeout`
+# seconds is killed, so that a hung script fails its test instead of hanging the
+# suite: it then has `timed_out` set, a status of 128 plus the signal (as a shell
+# reports it, never 0) and a last line of `err` saying so. The default is
+# generous: the whole suite, every script run included, takes about a minute.
+# Only the Julia process started here is killed: a script that started a process
+# of its own which kept the output open would still hang (none of them does).
+function run_script(script, args...; timeout = 600)
   root = pkgdir(CapitalModel)
   out, err = IOBuffer(), IOBuffer()
   cmd = `$(Base.julia_cmd()) --project=$root $(joinpath(root, "scripts", script)) $(collect(String, args))`
-  p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
-  (status = p.exitcode, out = String(take!(out)), err = String(take!(err)))
+  p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err); wait = false)
+  timed_out = Ref(false)
+  timer = Timer(timeout) do _
+    if process_running(p)
+      timed_out[] = true
+      kill(p, Base.SIGKILL)
+    end
+  end
+  wait(p)
+  close(timer)
+  status = p.termsignal == 0 ? p.exitcode : 128 + p.termsignal
+  e = String(take!(err))
+  timed_out[] && (e *= "\nrun_script: $script killed after $timeout s")
+  (status = status, out = String(take!(out)), err = e, timed_out = timed_out[])
 end
+
+# The run of run_model.jl with --link, --no-cover and --without together. The
+# link is not the assumed one (gaussian), so that each of the three options
+# changes the figures.
+set_run_out = joinpath(mktempdir(), "set")
+set_run = ("run_model.jl", "--years", "200", "--seed", "1", "--link", "comonotone", "--no-cover",
+           "--without", "market,operational", "--out", set_run_out)
+
+# The usage errors of run_model.jl: the arguments, and the message that follows
+# "run_model.jl: " on standard error before the usage.
+run_model_usage_errors = [
+  (("--link", "bad"), "unknown link bad"),
+  (("--without", "nope"), "unknown risk \"nope\""),
+  (("--bogus",), "unknown option --bogus"),
+  (("--years",), "--years needs a value"),
+  (("--years", "0"), "--years must be at least 1")]
 
 # The script runs that the testsets below check are started together, each in a
 # process of its own, at most as many at a time as the tests have threads. Each
 # testset then waits for its own runs, so a failure is reported under its script.
-# Only the run_model.jl run with --out writes files, into a new directory.
+# Only the two run_model.jl runs with --out write files, each into a new directory.
 run_out = joinpath(mktempdir(), "run")
 script_slots = Base.Semaphore(Threads.nthreads())
 script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script_slots)) for call in (
   ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out),
+  set_run,
   ("run_model.jl", "--years", "x"),
+  [("run_model.jl", args...) for (args, _) in run_model_usage_errors]...,
   ("compare_links.jl", "--table"),
   ("compare_links.jl", "--years", "200", "--seed", "1"),
   ("compare_links.jl", "--bogus"),
@@ -1064,6 +1102,19 @@ script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script
 
 # The result of one of the runs started above
 script_run(call...) = fetch(script_runs[call])
+
+# The `key value` lines that run_model.jl prints, as key => value.
+printed_pairs(out) = [String(k) => parse(Float64, v) for (k, v) in split.(split(chomp(out), '\n'), ' ')]
+
+# What run_model.jl prints for these settings, worked out with the library: the
+# figures of capital_summary for the run, then the ends of the 95% ranges.
+function run_model_figures(a; cover = true, kw...)
+  y = run_model(a; cover = cover, kw...)
+  r = simulation_range(a; cover = cover, kw...)
+  [CapitalModel.capital_summary(a, y; cover = cover);
+   ["var995_low" => r.var995[1], "var995_high" => r.var995[2],
+    "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2]]]
+end
 
 @testset "scripts/run_model.jl prints summary lines, writes years.csv and run.toml with hashes; bad usage exits 2" begin
   a = data_assumptions()
@@ -1097,6 +1148,116 @@ script_run(call...) = fetch(script_runs[call])
   r = script_run("run_model.jl", "--years", "x")
   @test r.status == 2
   @test occursin("usage:", r.err)
+end
+
+@testset "scripts/run_model.jl prints the library's summary and range figures, and years.csv holds the library's years" begin
+  a = data_assumptions()
+  r = script_run("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out)
+  @test r.status == 0
+  got, want = printed_pairs(r.out), run_model_figures(a; years = 200, seed = 1)
+  @test first.(got) == first.(want)
+  # Each figure is printed to three decimals
+  for ((k, v), (_, w)) in zip(got, want)
+    @test abs(v - w) <= 0.0005 + 1e-9
+  end
+  # years.csv holds every number in full, so it reads back exactly, year by year
+  ref = run_model(a; years = 200, seed = 1)
+  back = read_years(joinpath(run_out, "years.csv"))
+  @test back.classes == ref.classes
+  @test back.gross == ref.gross
+  @test back.net == ref.net
+  @test [parse(Int, split(l, ',')[1]) for l in readlines(joinpath(run_out, "years.csv"))[2:end]] == 1:200
+end
+
+@testset "scripts/run_model.jl with --link, --no-cover and --without prints the figures of a library run with those settings and records them in run.toml" begin
+  a = data_assumptions()
+  # The link given differs from the assumed one, so that ignoring --link shows
+  @test CapitalModel.link_spec(CapitalModel.assumed_link(a)) != "comonotone"
+  r = script_run(set_run...)
+  @test r.status == 0
+  link, w = CapitalModel.parse_link("comonotone"), ["market", "operational"]
+  got = printed_pairs(r.out)
+  want = run_model_figures(a; years = 200, seed = 1, link = link, cover = false, without = w)
+  @test first.(got) == first.(want)
+  for ((k, v), (_, x)) in zip(got, want)
+    @test abs(v - x) <= 0.0005 + 1e-9
+  end
+  ref = run_model(a; years = 200, seed = 1, link = link, cover = false, without = w)
+  back = read_years(joinpath(set_run_out, "years.csv"))
+  @test back.classes == ref.classes
+  @test back.gross == ref.gross
+  @test back.net == ref.net
+  @test [parse(Int, split(l, ',')[1]) for l in readlines(joinpath(set_run_out, "years.csv"))[2:end]] == 1:200
+  meta = TOML.parsefile(joinpath(set_run_out, "run.toml"))
+  @test meta["link"] == "comonotone"
+  @test meta["cover"] == false
+  @test meta["without"] == w
+  @test meta["years"] == 200 && meta["seed"] == 1
+end
+
+@testset "scripts/run_model.jl exits 2 with the usage and its own message for a bad link, an unknown risk or option, a missing value or --years 0" begin
+  for (args, message) in run_model_usage_errors
+    r = script_run("run_model.jl", args...)
+    @test r.status == 2
+    @test occursin("usage:", r.err)
+    @test occursin("run_model.jl: " * message, r.err)
+    @test isempty(r.out)
+  end
+end
+
+@testset "run_script kills a script still running after its timeout and gives a failing status" begin
+  mktempdir() do d
+    p = joinpath(d, "hangs.jl")
+    write(p, "sleep(600)\n")
+    started = time()
+    r = run_script(p; timeout = 5)
+    @test r.timed_out
+    @test r.status != 0
+    @test occursin("killed after 5 s", r.err)
+    @test time() - started < 120
+  end
+end
+
+@testset "scripts/compare_links.jl prints in every row the library's capital, allocations and standalone figures" begin
+  # Each figure is printed to one decimal
+  within(row, w) = length(row) == 7 && all(abs.(parse.(Float64, row[3:7]) .- w) .<= 0.05 + 1e-9)
+  # --table: the twenty years at 90%, with net premiums of 50 and 40
+  premiums, p = [50.0, 40.0], 0.9
+  figures(net) = [required_capital(vec(sum(net; dims = 2)), sum(premiums), p); allocated_capital(net, premiums, p)]
+  standalone = [tail_value_at_risk(twenty_years.net[:, j], p) for j in 1:2]
+  n = 20_000
+  independent = sum(figures(link_years(twenty_years, Independent(); seed = s).net) for s in 1:n) ./ n
+  want = [("table", figures(twenty_years.net)),
+          ("countermonotone", figures(link_years(twenty_years, Countermonotone(); seed = 1).net)),
+          ("independent_mean", independent),
+          ("comonotone", figures(link_years(twenty_years, Comonotone(); seed = 1).net))]
+  rows = [split(l, ',') for l in split(chomp(script_run("compare_links.jl", "--table").out), '\n')[2:end]]
+  @test length(rows) == length(want)
+  for (row, (name, f)) in zip(rows, want)
+    @test row[1] == name && row[2] == "tvar90"
+    @test within(row, [f; standalone])
+  end
+  # A run of the model per link, every risk but premium risk left out
+  a = data_assumptions()
+  net = CapitalModel.net_premiums(a)
+  q = CapitalModel.CONFIDENCE
+  want = Tuple{String, String, Vector{Float64}}[]
+  for spec in ("countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone")
+    y = run_model(a; years = 200, seed = 1, link = CapitalModel.parse_link(spec), without = copy(CapitalModel.RISKS))
+    total = vec(sum(y.net; dims = 2))
+    for (measure, level) in (("tvar90", 0.9), ("tvar995", q))
+      push!(want, (spec, measure, [required_capital(total, sum(net), level); allocated_capital(y.net, net, level);
+                                   [tail_value_at_risk(y.net[:, j], level) for j in 1:2]]))
+    end
+    push!(want, (spec, "var995", [required_capital(total, sum(net), q; measure = :var); allocated_var_capital(y.net, net, q);
+                                  [value_at_risk(y.net[:, j], q) for j in 1:2]]))
+  end
+  rows = [split(l, ',') for l in split(chomp(script_run("compare_links.jl", "--years", "200", "--seed", "1").out), '\n')[2:end]]
+  @test length(rows) == length(want)
+  for (row, (spec, measure, w)) in zip(rows, want)
+    @test row[1] == spec && row[2] == measure
+    @test within(row, w)
+  end
 end
 
 @testset "scripts/compare_links.jl prints table and run rows with the header; usage error exits 2" begin
@@ -1152,6 +1313,31 @@ end
   r = script_run("reserve_risk.jl", "--years", "1")
   @test r.status == 2
   @test occursin("usage:", r.err)
+end
+
+@testset "scripts/reserve_risk.jl prints in every row the library's formula error and the simulated sd, mean and 99.5% VaR" begin
+  res = load_reserves(data_assumptions())
+  n = 200
+  # (formula sd, simulated losses) by class and view, then together, as the
+  # classes are independent: the variances add and the losses year by year
+  want = Tuple{String, String, Float64, Float64, Vector{Float64}}[]
+  for (name, t) in (("property", res.property), ("liability", res.liability))
+    reserve = sum(chain_ladder(t).reserves)
+    one = vec(sum(simulate_reserve(t; years = n, seed = 1, name = name); dims = 2)) .- reserve
+    ult = simulate_ultimate(t; years = n, seed = 1, name = name) .- reserve
+    push!(want, (name, "one_year", reserve, merz_wuthrich_errors(t).total, one))
+    push!(want, (name, "ultimate", reserve, mack_errors(t).total, ult))
+  end
+  for (k, view) in enumerate(("one_year", "ultimate"))
+    push!(want, ("together", view, want[k][3] + want[2 + k][3], hypot(want[k][4], want[2 + k][4]), want[k][5] .+ want[2 + k][5]))
+  end
+  rows = [split(l, ',') for l in split(chomp(script_run("reserve_risk.jl", "--years", "200", "--seed", "1").out), '\n')[2:end]]
+  @test length(rows) == length(want)
+  # Each figure is printed to three decimals
+  for (row, (c, v, reserve, fsd, x)) in zip(rows, want)
+    @test row[1] == c && row[2] == v
+    @test near(parse.(Float64, row[3:7]), [reserve, fsd, sd(x), m(x), value_at_risk(x, CapitalModel.CONFIDENCE)], 0.0005 + 1e-9)
+  end
 end
 
 @testset "reserves passed to run_model change new business and reserve columns; same ones agree; files found" begin

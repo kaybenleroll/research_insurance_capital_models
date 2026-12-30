@@ -32,7 +32,9 @@ end
 A 95% range for the 99.5% VaR and TVaR of the total net loss, from
 simulation error alone. Runs `run_model` `batches` times, at seeds `seed` to
 `seed + batches - 1`, each with the same `years`, `link`, `cover`,
-`without` and `reserves` (read once, by default `load_reserves(a)`), and
+`without` and `reserves` (read once; the default `load_reserves(a)` reads the
+triangles from the repository's data directory, `DATA_DIR`, not from beside
+the file that `a` was loaded from), and
 gives `seed_range` of each figure, centred on the run at `seed`. Like
 `run_model`, the result does not depend on the number of threads. It says
 nothing about parameter or model uncertainty.

@@ -1,7 +1,12 @@
 # One whole run: the risks that can be switched off, the link and premiums, the
 # steps of `run_model`, and `run_model` itself.
 
-# The risks that `without` can switch off.
+# The risks that `without` can switch off. Each risk is wired by hand in
+# `run_model` and `add_further_columns`, not through a registry: the five differ
+# in shape (inflation has no column of its own, market has two, reserve feeds
+# `market_reserves`, default needs the cover's recoveries), their seeds and the
+# column order are fixed by the output, and no further risk is planned. A new
+# risk would need its own step, its name here and a test of where its column goes.
 const RISKS = ["inflation", "reserve", "market", "default", "operational"]
 
 # Throw an ArgumentError unless every name in `without` is one of RISKS.
@@ -141,7 +146,9 @@ end
 # are multiplied by 1 plus the excess. Each class is found by name, in
 # `losses.classes` and in `y.classes`. Property's rows in `losses` are taken
 # as its rows in `y`: link_years moves only the second class's rows, and
-# simulate_losses puts property first. Returns `y`.
+# simulate_losses puts property first. Returns `y`. run_model checks that order
+# with check_property_first; this function does not, so that it can be tested
+# with the classes in any order.
 function inflate_new_business!(y::Years, losses::Losses, f::AbstractVector{Float64}, c::Float64,
                                wp::AbstractVector{<:Real}, wl::AbstractVector{<:Real})::Years
   kp = class_column(losses.classes, "property")
@@ -154,6 +161,18 @@ function inflate_new_business!(y::Years, losses::Losses, f::AbstractVector{Float
   y.gross[:, l] .*= ml
   y.net[:, l] .*= ml
   y
+end
+
+# Throw an ArgumentError unless property is the first of `classes`, the column
+# that link_years leaves in place. run_model applies property's catastrophe
+# losses, recoveries, defaults and operational losses, and (through
+# inflate_new_business!) its attritional and large losses, all taken from
+# before the link, row by row to the linked years; that is right only while
+# the link moves the other class's rows and not property's.
+function check_property_first(classes::AbstractVector{<:AbstractString})
+  class_column(classes, "property") == 1 ||
+    throw(ArgumentError("property must be the first class, the one link_years leaves in place, got $(join(classes, ", "))"))
+  nothing
 end
 
 # `y` with the further columns after its own, in this order, each left out
@@ -184,6 +203,12 @@ function add_further_columns(y::Years; reserve = nothing, market_assets = nothin
   Years(names, hcat(y.gross, gcols...), hcat(y.net, ncols...))
 end
 
+# run_model stays one function: each step is already its own function
+# (simulate_losses, apply_cover!, link_years, inflation_factors, yield_changes,
+# reserve_columns, inflate_new_business!, default_losses, operational_losses,
+# add_further_columns), and what is left is their order (link, then inflate),
+# the seeds they share and the column order, which read best in one place;
+# splitting it would pass the same values between more functions.
 """
     run_model(a; years, seed, link = <from a>, cover = true, ntasks = Threads.nthreads(),
               without = String[], reserves = load_reserves(a)) -> Years
@@ -236,7 +261,12 @@ risk that is switched off has no column. The columns are, in order: `property`,
 
 `reserves` is the two classes' triangles, `(property, liability)`, as
 `load_reserves` returns them; it gives the reserve columns and the payment
-patterns of new business. By default it is `load_reserves(a)`, read once per call.
+patterns of new business. By default it is `load_reserves(a)`, read once per
+call: it reads the triangles from the repository's data directory (`DATA_DIR`),
+not from beside the file that `a` was loaded from.
+
+Throws an `ArgumentError` unless property is the first class of
+`simulate_losses`, the column that `link_years` leaves in place.
 """
 function run_model(a::Assumptions; years::Integer, seed::Integer,
                    link::Link = assumed_link(a), cover::Bool = true,
@@ -245,11 +275,12 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
                    reserves = load_reserves(a))::Years
   check_without(without)
   s = simulate_losses(a; years = years, seed = seed, ntasks = ntasks)
+  check_property_first(s.classes)
   gross = s.attritional .+ s.large .+ s.catastrophe
   net = copy(gross)
   # Property's catastrophe loss in each year, before the link. link_years
-  # moves only the second class's rows and simulate_losses puts property
-  # first, so these rows stay property's; recoveries and defaults use them.
+  # moves only the second class's rows and property is the first class
+  # (checked above), so these rows stay property's; recoveries and defaults use them.
   pcat = s.catastrophe[:, class_column(s.classes, "property")]
   rec = cover ? apply_cover!(net, Layer(num(a, "reinsurance.property.retention"),
                                         num(a, "reinsurance.property.limit")),

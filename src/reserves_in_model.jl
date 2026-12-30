@@ -100,6 +100,11 @@ reserve_link_rng(seed, class) =
 #
 # `reserves` is the two classes' triangles, `(property, liability)`, as from
 # `load_reserves`.
+#
+# It returns both results, not one per function, because the revaluation by
+# `dy` needs each linked row in the order the link put it and the values the
+# loop computes for it; a second function would have to redo the link and the
+# valuation, or take both from this one.
 function reserve_columns(a::Assumptions, gross::AbstractMatrix, f; years::Integer,
                          seed::Integer, ntasks::Integer, dy = nothing, reserves)
   r = reserves

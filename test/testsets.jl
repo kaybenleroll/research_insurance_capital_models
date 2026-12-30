@@ -2060,6 +2060,16 @@ end
         "column property appears 2 times in property, liability, property"
 end
 
+@testset "run_model steps: check_property_first accepts property first and refuses any other order" begin
+  M = CapitalModel
+  @test M.check_property_first(["property", "liability"]) === nothing
+  @test M.check_property_first(M.simulate_losses(data_assumptions(); years = 3, seed = 1).classes) === nothing
+  @test refusal(() -> M.check_property_first(["liability", "property"])) ==
+        "property must be the first class, the one link_years leaves in place, got liability, property"
+  @test refusal(() -> M.check_property_first(["liability", "reserve"])) ==
+        "no column named property in liability, reserve"
+end
+
 @testset "run_model steps: apply_cover! recovers on property by name in any order, lowers net; unknown refused" begin
   M = CapitalModel
   l = Layer(30, 40)

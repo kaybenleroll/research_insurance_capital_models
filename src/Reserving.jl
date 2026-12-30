@@ -386,7 +386,9 @@ function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
   Triangle(p; tail = t.tail, latest_origin_year = t.latest_origin_year)
 end
 
-# The repository's data directory, the default of `reserve_files` and `load_reserves`.
+# The one definition of the repository's data directory: the default of
+# `reserve_files` and `load_reserves`, and the directory the scripts and the
+# precompile workload read.
 const DATA_DIR = joinpath(@__DIR__, "..", "data")
 
 # The reserve data files that `load_reserves` reads from `dir`: the one place

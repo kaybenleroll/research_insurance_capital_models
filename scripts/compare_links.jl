@@ -30,6 +30,12 @@ function usage_error(msg)
   exit(2)
 end
 
+# Each script parses its own options, on purpose: the options differ (only
+# run_model.jl has --link, --no-cover, --without and --out; only
+# compare_links.jl has --table) and so does the --years minimum (reserve_risk.jl
+# needs 2 for a sample standard deviation), so a shared parser would need a
+# flag per difference, and each script reads as a whole. The defaults 100000
+# and 2026 are repeated with them.
 function parse_args(args)
   o = Dict{String, Any}("table" => false, "years" => 100_000, "seed" => 2026)
   given = String[]
@@ -63,10 +69,15 @@ row(link, measure, required, alloc, standalone) =
         f1(alloc[1]), f1(alloc[2]),
         f1(standalone[1]), f1(standalone[2])], ",")
 
-# The twenty years of section 1.2, at 90%, with net premiums of 50 and 40.
+# The net premiums of the worked example of section 1.2, property then liability.
+# Deliberately fixed, not read from data/assumptions.toml: the table reproduces
+# that example, so it must not change when the assumptions do.
+const TABLE_PREMIUMS = [50.0, 40.0]
+
+# The twenty years of section 1.2, at 90%, with the net premiums above.
 function table_rows()
-  y = read_years(joinpath(@__DIR__, "..", "data", "twenty_years.csv"))
-  premiums = [50.0, 40.0]
+  y = read_years(joinpath(CapitalModel.DATA_DIR, "twenty_years.csv"))
+  premiums = TABLE_PREMIUMS
   p = 0.9
   figures(net) = (required_capital(vec(sum(net; dims = 2)), sum(premiums), p),
                   allocated_capital(net, premiums, p))
@@ -93,7 +104,7 @@ end
 
 # One run of the model per link, each read at three measures.
 function model_rows(years, seed)
-  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
+  a = load_assumptions(joinpath(CapitalModel.DATA_DIR, "assumptions.toml"))
   premiums = CapitalModel.net_premiums(a)
   out = String[]
   for spec in ("countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone")

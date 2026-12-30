@@ -29,6 +29,12 @@ function usage_error(msg)
   exit(2)
 end
 
+# Each script parses its own options, on purpose: the options differ (only
+# run_model.jl has --link, --no-cover, --without and --out; only
+# compare_links.jl has --table) and so does the --years minimum (reserve_risk.jl
+# needs 2 for a sample standard deviation), so a shared parser would need a
+# flag per difference, and each script reads as a whole. The defaults 100000
+# and 2026 are repeated with them.
 function parse_args(args)
   o = Dict{String, Any}("years" => 100_000, "seed" => 2026, "link" => nothing,
                         "cover" => true, "out" => "out",

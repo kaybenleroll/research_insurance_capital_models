@@ -10,12 +10,12 @@
 using PrecompileTools: @setup_workload, @compile_workload
 
 @setup_workload begin
-  data = joinpath(@__DIR__, "..", "data")
+  data = DATA_DIR
   if isfile(joinpath(data, "assumptions.toml"))
     try
       @compile_workload begin
         a = load_assumptions(joinpath(data, "assumptions.toml"))
-        reserves = load_reserves(a)
+        reserves = load_reserves(a; dir = data)
         y = run_model(a; years = 200, seed = 1, reserves = reserves)
         mktempdir(d -> write_years(joinpath(d, "years.csv"), y))
         for (_, v) in capital_summary(a, y; cover = true)

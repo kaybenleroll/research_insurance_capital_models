@@ -47,18 +47,19 @@ check_tail(tail::Real) = (isfinite(tail) && tail >= 1) ||
   throw(ArgumentError("tail must be a finite number of at least 1, got $tail"))
 
 """
-    read_triangle(path; tail = 1.0) -> Triangle
+    read_triangle(path; tail = 1.0, bytes = nothing) -> Triangle
 
 Read a table with the header `origin_year,paid_1,...,paid_n` and one row per
 origin year; an empty field is a cell not yet known. Lines starting with `#`,
 and empty lines, are skipped. The origin years must be whole numbers, oldest
 first, each one more than the last; the latest is kept as `latest_origin_year`.
 Every error about the file starts with `path`; a bad `tail` (it comes from the
-assumptions) is refused without it.
+assumptions) is refused without it. With `bytes` (the contents of the file, read
+earlier), those bytes are parsed and `path` only names the file.
 """
-function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
+function read_triangle(path::AbstractString; tail::Real = 1.0, bytes = nothing)::Triangle
   check_tail(tail)   # from the assumptions, not the file: its error names no file
-  lines = data_lines(path; comments = true)
+  lines = data_lines(path; comments = true, bytes = bytes)
   isempty(lines) && throw(ArgumentError("$path is empty"))
   header = strip.(split(lines[1][2], ','))
   header[1] == "origin_year" ||
@@ -329,8 +330,10 @@ end
 # Calendar year => claims inflation rate, from a file with the header
 # `calendar_year,rate`. A cell that is not a number, a repeated year, and a rate
 # that is not finite or is -1 or less are refused, naming the file and line.
-function read_rates(path::AbstractString)::Dict{Int, Float64}
-  lines = data_lines(path; comments = true)
+# With `bytes` (the file's contents, read earlier), those are parsed and `path`
+# only names the file.
+function read_rates(path::AbstractString; bytes = nothing)::Dict{Int, Float64}
+  lines = data_lines(path; comments = true, bytes = bytes)
   # A file with no header line has no line number to give.
   isempty(lines) && throw(ArgumentError("$path: the header must be calendar_year,rate"))
   strip.(split(lines[1][2], ',')) == ["calendar_year", "rate"] ||
@@ -383,7 +386,9 @@ function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
   Triangle(p; tail = t.tail, latest_origin_year = t.latest_origin_year)
 end
 
-# The repository's data directory, the default of `reserve_files` and `load_reserves`.
+# The one definition of the repository's data directory: the default of
+# `reserve_files` and `load_reserves`, and the directory the scripts and the
+# precompile workload read.
 const DATA_DIR = joinpath(@__DIR__, "..", "data")
 
 # The reserve data files that `load_reserves` reads from `dir`: the one place
@@ -394,19 +399,45 @@ reserve_files(dir::AbstractString = DATA_DIR) =
    liability = joinpath(dir, "triangle_liability.csv"))
 
 """
-    load_reserves(a; dir = <the repository's data directory>) -> (property, liability)
+    load_reserves(a; dir = <the repository's data directory>, bytes = nothing) -> (property, liability)
 
 Each class's claims triangle, `triangle_property.csv` and
 `triangle_liability.csv`, restated by `claims_inflation.csv` (see `restate`).
 Property has no tail; liability's is `reserve.liability.tail_factor`. The
-files are those of `reserve_files(dir)`.
+files are those of `reserve_files(dir)`. `bytes`, if given, is a NamedTuple
+`(rates, property, liability)` of the contents of those files, read earlier; they
+are parsed instead of the files.
 """
-function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR)
+function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR, bytes = nothing)
   f = reserve_files(dir)
-  r = read_rates(f.rates)
-  p = read_triangle(f.property)
-  l = read_triangle(f.liability; tail = num(a, "reserve.liability.tail_factor"))
+  b = bytes === nothing ? (rates = nothing, property = nothing, liability = nothing) : bytes
+  r = read_rates(f.rates; bytes = b.rates)
+  p = read_triangle(f.property; bytes = b.property)
+  l = read_triangle(f.liability; tail = num(a, "reserve.liability.tail_factor"), bytes = b.liability)
   (property = restate(p, r), liability = restate(l, r))
+end
+
+"""
+    load_run_data(dir = DATA_DIR) -> (assumptions, reserves, hashes)
+
+Read `dir/assumptions.toml` and the reserve data files of `reserve_files(dir)`
+once each, take the SHA-256 of the bytes read, and parse those same bytes, so
+that a file changed during a run cannot be given a hash that does not match
+the figures. `hashes` maps `assumptions_sha256` and `<file name without
+extension>_sha256` of each reserve file to the hex digest: the keys that
+scripts/run_model.jl writes to run.toml.
+"""
+function load_run_data(dir::AbstractString = DATA_DIR)
+  path = joinpath(dir, "assumptions.toml")
+  text = read(path)
+  files = reserve_files(dir)
+  bytes = map(read, files)
+  hashes = Dict{String, String}("assumptions_sha256" => bytes2hex(sha256(text)))
+  for (p, b) in zip(files, bytes)
+    hashes[first(splitext(basename(p))) * "_sha256"] = bytes2hex(sha256(b))
+  end
+  a = load_assumptions(path; bytes = text)
+  (assumptions = a, reserves = load_reserves(a; dir = dir, bytes = bytes), hashes = hashes)
 end
 
 # ---------------------------------------------------------------------------

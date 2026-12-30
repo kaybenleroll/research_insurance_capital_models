@@ -24,6 +24,12 @@ function usage_error(msg)
   exit(2)
 end
 
+# Each script parses its own options, on purpose: the options differ (only
+# run_model.jl has --link, --no-cover, --without and --out; only
+# compare_links.jl has --table) and so does the --years minimum (reserve_risk.jl
+# needs 2 for a sample standard deviation), so a shared parser would need a
+# flag per difference, and each script reads as a whole. The defaults 100000
+# and 2026 are repeated with them.
 function parse_args(args)
   o = Dict{String, Int}("years" => 100_000, "seed" => 2026)
   i = 1
@@ -45,8 +51,8 @@ sd(x) = sqrt(sum(abs2, x .- mean(x)) / (length(x) - 1))
 
 function main(args)
   o = parse_args(args)
-  a = load_assumptions(joinpath(@__DIR__, "..", "data", "assumptions.toml"))
-  r = load_reserves(a)
+  a = load_assumptions(joinpath(CapitalModel.DATA_DIR, "assumptions.toml"))
+  r = load_reserves(a; dir = CapitalModel.DATA_DIR)
   rows = Tuple{String, String, Float64, Float64, Vector{Float64}}[]
   one_total = zeros(o["years"])
   ult_total = zeros(o["years"])

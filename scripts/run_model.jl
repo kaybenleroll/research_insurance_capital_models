@@ -7,10 +7,10 @@
 # DIR/run.toml (what is needed to repeat the run, with the SHA-256 of the
 # assumptions and of the three reserve data files), and prints one `key value`
 # line per figure, ending with a 95% range for the 99.5% VaR and TVaR from
-# 10 seeds. Money is in GBP millions. See README.md.
+# 10 seeds. --out is created and checked to be writable before anything is
+# simulated, and the hashes are of the bytes the run read. Money is in GBP millions. See README.md.
 
 using CapitalModel
-using SHA: sha256
 using TOML
 
 const USAGE = """
@@ -29,6 +29,12 @@ function usage_error(msg)
   exit(2)
 end
 
+# Each script parses its own options, on purpose: the options differ (only
+# run_model.jl has --link, --no-cover, --without and --out; only
+# compare_links.jl has --table) and so does the --years minimum (reserve_risk.jl
+# needs 2 for a sample standard deviation), so a shared parser would need a
+# flag per difference, and each script reads as a whole. The defaults 100000
+# and 2026 are repeated with them.
 function parse_args(args)
   o = Dict{String, Any}("years" => 100_000, "seed" => 2026, "link" => nothing,
                         "cover" => true, "out" => "out",
@@ -59,10 +65,56 @@ function parse_args(args)
   o
 end
 
+# A bad --out must not lose a finished run, so it is made and tried before
+# anything is simulated: create it, then make and remove a file in it.
+function check_out(dir)
+  try
+    mkpath(dir)
+    p, io = mktemp(dir; cleanup = false)
+    close(io)
+    rm(p)
+  catch e
+    e isa Base.IOError || e isa SystemError || rethrow()
+    println(stderr, "run_model.jl: --out ", dir, " is not a directory that can be written: ",
+            sprint(showerror, e))
+    exit(1)
+  end
+end
+
+# What is needed to repeat the run, as written to run.toml.
+function run_meta(o, link, w, hashes)
+  env(k) = (v = get(ENV, k, ""); isempty(v) ? "unknown" : v)
+  meta = Dict{String, Any}(
+    "years" => o["years"],
+    "seed" => o["seed"],
+    "link" => CapitalModel.link_spec(link),
+    "cover" => o["cover"],
+    "without" => w,
+    "julia_version" => string(VERSION),
+    "code_version" => env("CODE_VERSION"),
+    "image" => env("IMAGE"),
+  )
+  merge!(meta, hashes)
+end
+
+function print_summary(a, y, o, link, w, reserves)
+  for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
+    println(k, " ", CapitalModel.fixed(v, 3))
+  end
+  # Simulation error: a 95% range from 10 runs, at seeds seed to seed + 9.
+  r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
+                       without = w, reserves = reserves)
+  for (k, v) in ("var995_low" => r.var995[1], "var995_high" => r.var995[2],
+                 "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2])
+    println(k, " ", CapitalModel.fixed(v, 3))
+  end
+end
+
 function main(args)
   o = parse_args(args)
-  path = joinpath(@__DIR__, "..", "data", "assumptions.toml")
-  a = load_assumptions(path)
+  # Each data file is read once: the figures and the hashes come from the same bytes.
+  d = CapitalModel.load_run_data(CapitalModel.DATA_DIR)
+  a = d.assumptions
   link = try
     o["link"] === nothing ? CapitalModel.assumed_link(a) : CapitalModel.parse_link(o["link"])
   catch e
@@ -74,39 +126,12 @@ function main(args)
     e isa ArgumentError ? usage_error(e.msg) : rethrow()
   end
   w = unique(o["without"])
-  # The reserves are read once, for the run and for the range.
-  reserves = load_reserves(a)
+  check_out(o["out"])
   y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
-                without = w, reserves = reserves)
-  mkpath(o["out"])
+                without = w, reserves = d.reserves)
   write_years(joinpath(o["out"], "years.csv"), y)
-  env(k) = (v = get(ENV, k, ""); isempty(v) ? "unknown" : v)
-  meta = Dict{String, Any}(
-    "years" => o["years"],
-    "seed" => o["seed"],
-    "link" => CapitalModel.link_spec(link),
-    "cover" => o["cover"],
-    "without" => w,
-    "julia_version" => string(VERSION),
-    "code_version" => env("CODE_VERSION"),
-    "image" => env("IMAGE"),
-    "assumptions_sha256" => bytes2hex(sha256(read(path))),
-  )
-  # The reserve data files, read by load_reserves.
-  for p in CapitalModel.reserve_files()
-    meta[first(splitext(basename(p))) * "_sha256"] = bytes2hex(sha256(read(p)))
-  end
-  open(io -> TOML.print(io, meta; sorted = true), joinpath(o["out"], "run.toml"), "w")
-  for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
-    println(k, " ", CapitalModel.fixed(v, 3))
-  end
-  # Simulation error: a 95% range from 10 runs, at seeds seed to seed + 9.
-  r = simulation_range(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
-                       without = w, reserves = reserves)
-  for (k, v) in ("var995_low" => r.var995[1], "var995_high" => r.var995[2],
-                 "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2])
-    println(k, " ", CapitalModel.fixed(v, 3))
-  end
+  open(io -> TOML.print(io, run_meta(o, link, w, d.hashes); sorted = true), joinpath(o["out"], "run.toml"), "w")
+  print_summary(a, y, o, link, w, d.reserves)
 end
 
 main(ARGS)

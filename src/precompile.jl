@@ -7,15 +7,19 @@
 # to a temporary directory. The image build copies only src/, so the workload
 # is skipped there. A bad data file must not stop the package loading, so a
 # failure is a warning; the script that reads the file then reports the fault.
+# An interrupt (Ctrl-C) is rethrown, so that it stops the precompilation. Any
+# other error is a warning too, even one from a fault in the code rather than
+# the data: the package still loads, the workload only saves compile time, and
+# the tests and scripts then run the same code and report the fault.
 using PrecompileTools: @setup_workload, @compile_workload
 
 @setup_workload begin
-  data = joinpath(@__DIR__, "..", "data")
+  data = DATA_DIR
   if isfile(joinpath(data, "assumptions.toml"))
     try
       @compile_workload begin
         a = load_assumptions(joinpath(data, "assumptions.toml"))
-        reserves = load_reserves(a)
+        reserves = load_reserves(a; dir = data)
         y = run_model(a; years = 200, seed = 1, reserves = reserves)
         mktempdir(d -> write_years(joinpath(d, "years.csv"), y))
         for (_, v) in capital_summary(a, y; cover = true)
@@ -36,6 +40,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         end
       end
     catch e
+      e isa InterruptException && rethrow()
       @warn "precompile workload failed; CapitalModel loads without it" exception = (e, catch_backtrace())
     end
   end

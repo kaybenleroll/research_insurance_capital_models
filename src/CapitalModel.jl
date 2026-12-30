@@ -1,5 +1,11 @@
 module CapitalModel
 
+# The export list is kept narrow on purpose, as earlier plans for this package
+# decided. The scripts also call internal names, qualified as
+# `CapitalModel.parse_link` and the like (parse_link, assumed_link, link_spec,
+# check_without, load_run_data, capital_summary, net_premiums, fixed, RISKS,
+# CONFIDENCE, DATA_DIR): they are helpers of the scripts, not an interface
+# promised to other users, and the qualified name shows where each comes from.
 export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
   required_capital, allocated_capital, var_band, allocate_var, allocated_var_capital,
   Layer, recovery,

@@ -3,9 +3,12 @@
 # tests fail when any of that, or `fixed` on non-finite values, is undone.
 # `109.jl` checks behaviour, read_years and the premiums; `109.jl more` the rest.
 # `109.jl` also watches the tests' calls of read_years, load_assumptions and fixed:
-# each case the criteria list must be made, one by one.
+# each case the criteria list must be made, one by one. The messages must be
+# checked too (the file; line and column of a cell; the id of a premium): the
+# testsets are run again with each part spoilt.
 # Names the builder must use: read_years, load_assumptions, fixed (as before).
 include("kit.jl")
+include("testsets_ast.jl")
 using CapitalModel
 root = instantiate(tree("HEAD"))
 if isempty(ARGS)
@@ -88,6 +91,56 @@ fixed_w_(x, d) = (isfinite(x) || note_("fixed|", x); CapitalModel.fixed(x, d))
   for x in ("Inf", "-Inf", "NaN")
     need("fixed|$x" in seen, "no test calls fixed with ", x)
   end
+  wrap = raw"""
+function years_faults_(p)
+  what = String[]
+  try
+    l = [strip.(split(s, ',')) for s in eachline(p) if !isempty(strip(s))]
+    allunique(l[1]) || push!(what, "a repeated class")
+    v = [x for r in l[2:end] for x in (tryparse(Float64, c) for c in r[2:end]) if x !== nothing]
+    any(isnan, v) && push!(what, "NaN")
+    any(==(Inf), v) && push!(what, "Inf")
+    any(==(-Inf), v) && push!(what, "-Inf")
+    any(x -> isfinite(x) && x < 0, v) && push!(what, "negative")
+  catch
+  end
+  what
+end
+function premium_faults_(p)
+  what = String[]
+  try
+    e = Dict(x["id"] => get(x, "value", nothing) for x in TOML.parsefile(p)["assumption"])
+    g, l, r = e["premium.property.gross"], e["premium.liability.gross"], e["reinsurance.property.premium"]
+    g <= 0 && push!(what, "property gross premium 0")
+    l <= 0 && push!(what, "liability gross premium 0")
+    g > 0 && r > g && push!(what, "reinsurance premium above gross")
+    g > 0 && r == g && push!(what, "reinsurance premium equal to gross")
+  catch
+  end
+  what
+end
+function read_years_w_(p)
+  spoil_(() -> CapitalModel.read_years(p), years_faults_(p), function (aspect, m)
+    aspect == "file" && return replace(m, String(p) => "?")
+    aspect == "line" && return replace(m, r"line \d+" => "line ?")
+    for l in eachline(p), (j, name) in enumerate(strip.(split(l, ',')))
+      j > 1 && endswith(name, r"_gross|_net") && (m = replace(m, "column $j" => "column ?", name => "?"))
+    end
+    m
+  end)
+end
+function load_assumptions_w_(p)
+  spoil_(() -> CapitalModel.load_assumptions(p), premium_faults_(p), (aspect, m) -> aspect == "file" ?
+         replace(m, String(p) => "?") : replace(m, "premium.property.gross" => "?", "premium.liability.gross" => "?",
+                                                "reinsurance.property.premium" => "?"))
+end
+"""
+  cases = [(c, a, "that read_years' error for " * c * " names the " * a)
+           for c in ("NaN", "Inf", "-Inf") for a in ("file", "line", "column")]
+  push!(cases, ("a repeated class", "file", "that read_years' error for a repeated class names the file"))
+  append!(cases, [(c, a, "that the error for a " * c * " names the " * a) for a in ("file", "id")
+                  for c in ("property gross premium 0", "liability gross premium 0", "reinsurance premium above gross")])
+  spoilt([:read_years, :load_assumptions], wrap, cases)
   push!(PASSED, root)      # the watched run has just passed them
 
   must_fail(root, base_defs("src/years.jl", :read_years), "read_years is as before")

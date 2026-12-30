@@ -1,6 +1,8 @@
 # Proves #112: no script or src/precompile.jl spells a data directory, usage
 # errors behave as at BASE, parsing is shared or explained, the fixed premiums
-# and the narrow export list are explained, and no name is newly exported.
+# and the narrow export list are explained, and no name is newly exported. No
+# option is new in the usage, and the --table figures do not follow the premiums
+# of the assumptions.
 # Names the builder must use: none. New comments: in compare_links.jl one
 # mentioning "assumption"; above `export` one mentioning "script".
 include("kit.jl")
@@ -26,7 +28,19 @@ asyncmap(cases; ntasks = 4) do (s, a)
   need(x.status == 2 && y.status == 2, s, " ", a, ": exit status ", x.status)
   need(split(x.err, '\n')[1] == split(y.err, '\n')[1] && occursin("usage:", x.err) && isempty(x.out),
        s, " ", a, ": the usage error changed: ", tail_(x.err, 500))
+  options(t) = Set(m.match for m in eachmatch(r"--[a-z][a-z-]*", t))
+  need(issubset(options(x.err), options(y.err)), s, ": the usage names an option which ", BASE, " did not have")
 end
+
+table(root) = (r = jl(root, joinpath(root, "scripts", "compare_links.jl"), "--table"); need(r.status == 0, tail_(r.err)); r.out)
+before = table(new)
+p = joinpath(new, "data", "assumptions.toml")
+t = TOML.parsefile(p)
+for e in t["assumption"]
+  startswith(e["id"], "premium.") && endswith(e["id"], ".gross") && (e["value"] *= 2)
+end
+open(io -> TOML.print(io, t), p, "w")
+need(table(new) == before, "compare_links.jl --table follows the premiums of the assumptions; they are to stay fixed")
 
 trees = [nodoc(parsed(f)) for f in scripts]
 lit(n) = sum(t -> length(allnodes(t, x -> x === n)), trees)

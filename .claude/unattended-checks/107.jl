@@ -3,9 +3,13 @@
 # does not), `last` and the calendar-year `c` are gone or explained, and the tests
 # fail when read_triangle or restate is as before.
 # The tests must also make each refusal the criteria list, seen by watching their
-# calls of read_triangle and restate and reading the file or rates given.
+# calls of read_triangle and restate and reading the file or rates given. It must
+# also check that the message names the file (or, for a bad tail, does not): the
+# testsets are run again with that message spoilt. A renamed `last` must be gone
+# from restate's docstring too.
 # Names the builder must use: read_triangle, restate (both as before).
 include("kit.jl")
+include("testsets_ast.jl")
 using CapitalModel
 table(years) = "origin_year,paid_1,paid_2,paid_3\n$(years[1]),50,75,90\n$(years[2]),60,90,\n$(years[3]),56,,\n"
 t = read_triangle(written(table((2000, 2001, 2002))))
@@ -45,9 +49,10 @@ if binds(body, :last) || binds(body, :c)
   need(any(f -> occursin(r"`last`|`c`|shadow"i, new_comments(f)), files("src")),
        "restate still binds `last` or `c` and no new comment says why")
 end
+binds(body, :last) || need(!occursin(r"`last\b", docstring(:restate)), "the docstring of restate still defines `last`")
 
 root = instantiate(tree("HEAD"))
-watch = raw"""
+faults = raw"""
 function faults_(p, k)
   l = [strip.(split(s, ',')) for s in eachline(p) if !isempty(strip(s)) && !startswith(strip(s), "#")]
   length(l) > 1 || return String[]
@@ -68,6 +73,8 @@ function faults_(p, k)
   get(k, :tail, 1) < 1 && push!(out, "a bad tail")
   out
 end
+"""
+watch = faults * raw"""
 function read_triangle_w_(p; k...)
   found = try faults_(p, k) catch; String[] end
   what = isempty(found) ? "good" : join(found, "&")
@@ -93,6 +100,18 @@ need("read_triangle|a bad tail|err unnamed" in seen, "no test sees a bad tail re
 for side in ("before", "after")
   need(any(startswith("restate|$side|err"), seen), "no test sees restate refuse rates ending ", side, " the latest origin year")
 end
+wrap = faults * raw"""
+function read_triangle_w_(p; k...)
+  found = try faults_(p, k) catch; String[] end
+  spoil_(() -> CapitalModel.read_triangle(p; k...), found,
+         (aspect, m) -> aspect == "named" ? m * " " * String(p) : replace(m, String(p) => "?"))
+end
+"""
+cases = [(f, "file", "that read_triangle's error for " * f * " names the file")
+         for f in ("years out of order", "a gap in the years", "a repeated year", "a year that is not whole",
+                   "a negative cell", "a non-square table")]
+push!(cases, ("a bad tail", "named", "that the error for a bad tail does not name the file"))
+spoilt([:read_triangle], wrap, cases)
 push!(PASSED, root)      # the watched run has just passed them
 must_fail(root, base_defs("src/Reserving.jl", :read_triangle), "read_triangle is as before")
 must_fail(root, base_defs("src/Reserving.jl", :restate), "restate is as before")

@@ -3,7 +3,10 @@
 # and the measure = :foo refusal appear once; data/assumptions.toml is joined to a
 # path once; cor is Pearson's; correlation thresholds are as at BASE; at most
 # three bare refusals of load_assumptions are left; a commit message since BASE
-# lists the removed assertions.
+# lists the removed assertions, at least as many entries as assertions are gone
+# (the `isdefined` line which #117 deletes is not counted).
+# helpers.jl holds each helper, `with` declares its `local b`, and `near` takes
+# its tolerance and compares lengths.
 # Names the builder must use: test/helpers.jl, with, cor, near (all from #116),
 # and in the commit message a line `Removed assertions:` followed by one entry
 # for each removed assertion, in this format:
@@ -27,6 +30,40 @@ for name in (:with, :cor, :near)
   need(!isempty(definitions(nodoc(parsed("test/helpers.jl")), name)), name, " is not in test/helpers.jl")
 end
 defs_ = testnodes(x -> fname(x) !== nothing)
+
+helpers = nodoc(parsed("test/helpers.jl"))
+for name in (:m, :sd, :rk, :said)
+  any(!isempty(definitions(t, name)) for (_, t) in testfiles()) &&
+    need(!isempty(definitions(helpers, name)), name, " is not in test/helpers.jl")
+end
+for d in definitions(helpers, :with)
+  assigns = has(d, y -> y isa Expr && y.head === :(=) && y.args[1] === :b)
+  need(!assigns || has(d, y -> y isa Expr && y.head === :local && has(y, z -> z === :b)), "with assigns b without `local b`")
+end
+for d in definitions(helpers, :near)
+  sig = d.args[1]
+  while sig.head !== :call; sig = sig.args[1]; end
+  need(length(sig.args) >= 4 || (length(sig.args) == 3 && sig.args[2] isa Expr && sig.args[2].head === :parameters &&
+                                  length(sig.args[2].args) >= 1), "near takes no tolerance of its own")
+  need(!has(sig, y -> y isa Expr && y.head === :kw), "the tolerance of near is not explicit: it has a default")
+  need(any(f -> has(d.args[2], y -> y === f), (:length, :size, :axes, :eachindex)), "near does not compare lengths")
+end
+# A loader: a function which calls load_assumptions and whose arguments, if any,
+# all have defaults.
+optional(a) = a isa Expr && (a.head === :kw || a.head === :parameters && all(optional, a.args))
+function loader(d)
+  s = d.args[1]
+  while s isa Expr && s.head in (:where, :(::)); s = s.args[1]; end
+  s isa Expr && s.head === :call && all(optional, s.args[2:end]) && has(d.args[2], y -> iscall(y, :load_assumptions))
+end
+loads(t) = count(loader, allnodes(t, x -> fname(x) !== nothing))
+need(sum(loads(t) for (_, t) in testfiles()) == 1 && loads(helpers) == 1,
+     "test/helpers.jl must hold the one loader of the assumptions")
+for (what, p) in ("the change-and-reload block" => d -> has(d, y -> iscall(y, :print) && has(y.args[1], z -> z === :TOML)),
+                  "the payment-pattern helper" => d -> has(d, y -> iscall(y, :cumprod)),
+                  "the carried-inflation helper" => d -> has(d, y -> iscall(y, :sum) && has(y, z -> iscall(z, :prod))))
+  need(any(p, allnodes(helpers, x -> fname(x) !== nothing)), what, " is not in test/helpers.jl")
+end
 
 once(what, n) = need(n <= 1, what, " appears ", n, " times in test/")
 once("the change-and-reload block (TOML.print)", length(testnodes(x -> iscall(x, :print) && has(x.args[1], y -> y === :TOML))))
@@ -58,7 +95,7 @@ function thresholds(root)
   out = []
   for c in testnodes(x -> x isa Expr && x.head === :call && x.args[1] in (:<, :<=, :>, :>=) && length(x.args) == 3 &&
                           x.args[3] isa Real && has(x.args[2], y -> y isa Expr && y.head === :call && y.args[1] isa Symbol &&
-                                                        startswith(string(y.args[1]), "cor")), root)
+                                                        occursin("cor", string(y.args[1]))), root)
     push!(out, (c.args[1], c.args[3]))
   end
   out
@@ -68,5 +105,8 @@ for k in unique(then)
   need(count(==(k), now_) >= count(==(k), then), "a correlation threshold ", k, " of ", BASE, " is gone or changed")
 end
 keeps_assertions()
-need(occursin(r"(?m)^Removed assertions:[ \t]*\n(?:[ \t]*\n)*[ \t]*- \S", read(`git log $BASE..HEAD --format=%B`, String)),
+log_ = read(`git log $BASE..HEAD --format=%B`, String)
+need(occursin(r"(?m)^Removed assertions:[ \t]*\n(?:[ \t]*\n)*[ \t]*- \S", log_),
      "no commit message since ", BASE, " has a line `Removed assertions:` with entries `- ...` under it")
+entries, gone = length(collect(eachmatch(r"covered\s+by"i, log_))), assertions(tree(BASE)) - assertions(".")
+need(entries >= max(1, gone), gone, " assertions are gone and ", entries, " are listed as `- ...: covered by ...`")

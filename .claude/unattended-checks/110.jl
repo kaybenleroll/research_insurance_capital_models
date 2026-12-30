@@ -3,8 +3,9 @@
 # default reserves are read from; and the structure findings have comments.
 # Names the builder must use: none (the guard helper may have any name). It must
 # be a new function in src/ which run_model calls, used in a @test_throws or
-# refusal(...) in test/. New `#` comments in src/run.jl must mention "risk" (F0012)
-# and "function" or "run_model" (F0013); the block above reserve_columns changes.
+# refusal(...) in test/, and the tests must fail when it refuses nothing. New
+# `#` comments in src/run.jl must mention "risk" (F0012) and "function" or
+# "run_model" (F0013); the block above reserve_columns changes.
 include("kit.jl")
 using CapitalModel
 const M = CapitalModel
@@ -25,14 +26,6 @@ need(!isempty(cand), "run_model calls no new guard function which a test could e
 tested = testnodes(x -> ismacro(x, "@test_throws") || iscall(x, :refusal))
 need(any(n -> any(x -> names_(x, n), tested), cand), "no test sees one of ", collect(cand), " raise")
 
-function docstring(name)
-  for f in files("src"), x in allnodes(parsed(f), isdoc)
-    d = x.args[end]
-    n = fname(d)
-    n === name && return join(strings(x.args[end - 1]), " ")
-  end
-  fail("no docstring for ", name)
-end
 for n in (:run_model, :simulation_range)
   need(occursin(r"data\s+directory|DATA_DIR|`data/?`|repository's\s+`?data"i, docstring(n)),
        "the docstring of ", n, " does not say the default reserves come from the repository's data directory")
@@ -55,3 +48,17 @@ function above(root, name)
 end
 need(above(".", "reserve_columns") != above(tree(BASE), "reserve_columns"),
      "F0014: the comment on reserve_columns is as before")
+
+# The test sees the guard refuse: with what it throws swallowed, a test must fail.
+# A guard which also returns a value still returns it.
+guards = [n for n in cand if any(x -> names_(x, n), tested)]
+must_fail(instantiate(tree("HEAD")), """
+import CapitalModel
+const W0 = Base.get_world_counter()
+for name in $(repr(guards))
+  foreach(Base.delete_method, collect(methods(getglobal(CapitalModel, name))))
+  Core.eval(CapitalModel, :(function \$name(a...; k...)
+    try Base.invoke_in_world(\$W0, \$name, a...; k...) catch; nothing end
+  end))
+end
+""", "the guard $(join(guards, ", ")) refuses nothing")

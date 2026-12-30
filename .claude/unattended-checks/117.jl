@@ -1,7 +1,10 @@
-# Proves #117: the five data-only testset names are gone, the four subjects of the
-# run-summary testset are apart, each of the four risk testsets (found by what it
+# Proves #117: the five data-only testset names are gone, each of the four
+# subjects of the run-summary testset has a testset of its own and no testset
+# tests more than two of them, each of the four risk testsets (found by what it
 # calls) is divided into named nested testsets, the pinned figures
-# say where they come from (naming README), y and t and isdefined are gone, a
+# say where they come from (naming README) and when they change, none of them
+# changed, the fixtures have longer names at the top of runtests.jl, the thread
+# assertion has a new comment, y and t and isdefined are gone, a
 # one-thread run fails naming the fix, and README states the requirement.
 # A testset nested in one whose own body calls run_script or script_run is part of
 # that script test, and may compare with capital_summary, fixed and the rest.
@@ -21,7 +24,7 @@ uses(s) = [n for n in subjects if has(own_body(s), y -> iscall(y, n))]
 within = [d for s in all_ if title(s) != "CapitalModel" && script(own_body(s)) for d in testsets(s) if d !== s]
 in_script(s) = script(s) || any(d -> d === s, within)
 for s in all_
-  in_script(s) || title(s) == "CapitalModel" || need(length(uses(s)) <= 1, "testset \"", title(s), "\" tests ", uses(s), " together")
+  in_script(s) || title(s) == "CapitalModel" || need(length(uses(s)) <= 2, "testset \"", title(s), "\" tests ", uses(s), " together")
 end
 for n in subjects
   need(any(s -> !in_script(s) && uses(s) == [n], all_), "no testset of its own for ", n)
@@ -45,16 +48,25 @@ for (what, k) in ("reserve risk in the model" => :merz_wuthrich_errors, "market 
        "which hold at least half of its assertions")
 end
 
-for figure in ("\"required_capital_var995\" => 109.4", "30.000, 3.000, 3.395")
-  found = false
+figures = Any["30.000, 3.000, 3.395", "69.995, 9.512, 14.578"]
+for l in eachline(joinpath(tree(BASE), "test", "testsets.jl"))
+  m = match(r"\"(required_capital|allocated_tvar995)_[a-z0-9_]+\" => -?[0-9.]+", l)
+  m === nothing || push!(figures, m.match)
+end
+all_text = join([read(f, String) for f in files("test")], "\n")
+for figure in figures
+  need(occursin(figure, all_text), "the pinned figure ", figure, " is gone or changed")
+end
+for figure in ("\"required_capital_var995\" => 109.4", "30.000, 3.000, 3.395", "69.995, 9.512, 14.578")
   for f in files("test")
     l = readlines(f)
     for i in findall(contains(figure), l)
-      found = true
-      need(any(s -> occursin(r"^\s*#.*README", s), l[max(1, i - 25):i]), "no comment naming README above ", figure)
+      # the comment blocks (runs of comment lines) above the figure
+      blocks = split(join([occursin(r"^\s*#", s) ? strip(s) : "\n" for s in l[max(1, i - 25):i]], " "), "\n")
+      need(any(b -> occursin("README", b) && occursin(r"chang|updat"i, b), blocks),
+           "no comment above ", figure, " names README and says when the figures change")
     end
   end
-  need(found, "the figure ", figure, " is gone from test/")
 end
 
 function globals(x, out = Symbol[])
@@ -67,7 +79,16 @@ function globals(x, out = Symbol[])
   end
   out
 end
-need(isempty(intersect(globals(nodoc(parsed("test/runtests.jl"))), [:y, :t])), "test/runtests.jl still has a global y or t")
+names_at_top = globals(nodoc(parsed("test/runtests.jl")))
+need(isempty(intersect(names_at_top, [:y, :t])), "test/runtests.jl still has a global y or t")
+need(count(n -> length(string(n)) >= 3, names_at_top) >= 2,
+     "the two fixtures are not defined with descriptive names at the top of test/runtests.jl")
+l = readlines("test/runtests.jl")
+i = findfirst(contains("nthreads"), l)
+need(i !== nothing, "test/runtests.jl no longer asserts the threads")
+old_comments = Set(comments(joinpath(tree(BASE), "test", "runtests.jl")))
+need(any(s -> startswith(strip(s), "#") && !(strip(s) in old_comments), l[max(1, i - 6):i]),
+     "no comment says why the tests need more than one thread")
 need(isempty(testnodes(x -> iscall(x, :isdefined) && x.args[end] == QuoteNode(:CapitalModel))), "the isdefined line is still there")
 
 old = Set(readlines(joinpath(tree(BASE), "README.md")))

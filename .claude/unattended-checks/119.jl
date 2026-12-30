@@ -1,6 +1,9 @@
 # Proves #119. `119.jl calls`: the tests call each boundary case (seen by watching
 # the calls), check the F0008 messages, name `unknown link.type`, say why the
-# precompile catch is untested, and the testsets which mention payment_pattern
+# precompile catch is untested, the testsets check the messages of the years
+# errors, of the unknown link type and of the F0008 refusals (they are run with
+# each spoilt: of the short row, the message "line 3 has 3 fields"), and those
+# which mention payment_pattern
 # fail when it is wrong for either class alone. For the F0008 messages,
 # a testset which calls the function must hold the fragment in one of its strings:
 #   Triangle: "square", "in the future", "tail must", "positive"
@@ -15,34 +18,6 @@
 include("kit.jl")
 include("testsets_ast.jl")
 mode = ARGS[1]
-
-# The testsets which mention `name`, to be run by themselves (with the helpers and
-# the definitions beside them) in the module `box`.
-function alone(box, name)
-  Core.eval(box, :(using Test, TOML, Random, Distributions, CapitalModel))
-  Core.eval(box, :(include(p) = nothing))
-  setup, wanted = Any[], Any[]
-  isfile("test/helpers.jl") && push!(setup, nodoc(parsed("test/helpers.jl")).args...)
-  for (f, t) in testfiles()
-    basename(f) == "helpers.jl" && continue
-    for x in t.args
-      x isa Expr || continue
-      outer = ismacro(x, "@testset") && title(x) == "CapitalModel"
-      if ismacro(x, "@testset") && !outer
-        names_(x, name) && push!(wanted, x)
-      elseif !outer
-        has(x, y -> y in (:run_script, :script_run, :script_runs, Symbol("@async"))) && fname(x) === nothing || push!(setup, x)
-      end
-    end
-  end
-  need(!isempty(wanted), "no testset mentions ", name)
-  for x in setup
-    quiet(() -> try Core.eval(box, x) catch end)
-  end
-  wanted
-end
-quiet(f) = redirect_stdio(f; stdout = devnull, stderr = devnull)
-passes(box, x) = quiet(() -> try Core.eval(box, x); true catch; false end)
 
 if mode == "calls"
   watch = """
@@ -69,7 +44,33 @@ if mode == "calls"
   missing_ = [w for w in want if !(w in seen)]
   need(isempty(missing_), "no test makes these calls (function|years or length|result): ", missing_)
 
-  need(any(contains("unknown link.type"), [s for (_, t) in testfiles() for s in strings(t)]), "no test names `unknown link.type`")
+  wrap = raw"""
+  years_case_(f, k) = f * "|" * string(get(k, :years, "-"))
+  spoilt_years_(g, f, k) = spoil_(g, [years_case_(f, k)], (aspect, m) -> "?")
+  run_model_w_(a...; k...) = spoilt_years_(() -> CapitalModel.run_model(a...; k...), "run_model", k)
+  simulation_range_w_(a...; k...) = spoilt_years_(() -> CapitalModel.simulation_range(a...; k...), "simulation_range", k)
+  simulate_reserve_w_(a...; k...) = spoilt_years_(() -> CapitalModel.simulate_reserve(a...; k...), "simulate_reserve", k)
+  simulate_ultimate_w_(a...; k...) = spoilt_years_(() -> CapitalModel.simulate_ultimate(a...; k...), "simulate_ultimate", k)
+  assumed_link_w_(a) = spoil_(() -> CapitalModel.assumed_link(a), ["assumed_link"], (aspect, m) -> "?")
+  """
+  cases = [(c, "all", "the message of " * replace(c, "|" => " with years = ")) for c in
+           ("run_model|-1", "simulation_range|-1", "simulation_range|0", "simulate_reserve|-1", "simulate_ultimate|-1")]
+  push!(cases, ("assumed_link", "all", "the message `unknown link.type`"))
+  spoilt([:run_model, :simulation_range, :simulate_reserve, :simulate_ultimate, :assumed_link], wrap, cases)
+  # The F0008 refusals: the message of one is spoilt, found by what it says.
+  wrap = raw"""
+  part_(f, name) = spoil_(f, [name], (aspect, m) -> occursin(aspect, m) ? "?" : m)
+  mack_errors_w_(a...; k...) = part_(() -> CapitalModel.mack_errors(a...; k...), "mack_errors")
+  merz_wuthrich_errors_w_(a...; k...) = part_(() -> CapitalModel.merz_wuthrich_errors(a...; k...), "merz_wuthrich_errors")
+  one_year_result_w_(a...; k...) = part_(() -> CapitalModel.one_year_result(a...; k...), "one_year_result")
+  read_triangle_w_(a...; k...) = part_(() -> CapitalModel.read_triangle(a...; k...), "read_triangle")
+  Triangle_w_(a...; k...) = part_(() -> CapitalModel.Triangle(a...; k...), "Triangle")
+  """
+  cases = [(name, fragment, "the message \"" * fragment * "\" of " * name) for (name, fragment) in
+           (("Triangle", "square"), ("Triangle", "in the future"), ("Triangle", "tail must"), ("Triangle", "positive"),
+            ("mack_errors", "four origin years"), ("merz_wuthrich_errors", "four origin years"),
+            ("one_year_result", "next amount"), ("read_triangle", "has 3 fields"))]
+  spoilt([:mack_errors, :merz_wuthrich_errors, :one_year_result, :read_triangle], wrap, cases; calls = [:Triangle])
   cm = [c for f in files("test") for c in comments(f)]
   need(any(c -> occursin(r"precompil"i, c), cm), "no comment in test/ says why the precompile catch is untested")
   bare(x, names) = ismacro(x, "@test_throws") && :ArgumentError in x.args && has(x, y -> any(n -> iscall(y, n), names))
@@ -93,7 +94,7 @@ if mode == "calls"
   # payment_pattern asserted for both classes: wrong for one class only, the
   # testsets which mention it must fail.
   box = Module(:Patterns)
-  wanted = alone(box, :payment_pattern)
+  wanted = alone(box, [:payment_pattern])
   swapped(x) = x === :payment_pattern ? :pp_ :
     x isa Expr && x.head === :. && x.args[end] == QuoteNode(:payment_pattern) ? :pp_ :
     x isa Expr ? Expr(x.head, Any[swapped(a) for a in x.args]...) : x
@@ -110,7 +111,7 @@ if mode == "calls"
 elseif mode == "rules"
   using CapitalModel
   box = Module(:Rules)
-  wanted = alone(box, :RULE_OF_ID)
+  wanted = alone(box, [:RULE_OF_ID])
   all(x -> passes(box, x), wanted) || fail("the testsets which mention RULE_OF_ID do not pass on their own")
   M = CapitalModel
   survived = String[]

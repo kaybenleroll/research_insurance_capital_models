@@ -402,7 +402,7 @@ end
   @test r.var995[1] < v[1] < r.var995[2] && r.tvar995[1] < w[1] < r.tvar995[2]
   @test r == simulation_range(a; years = 2000, seed = 4, link = Comonotone(), cover = false, batches = 3)
   @test keys(simulation_range(a; years = 500, seed = 1)) == (:var995, :tvar995)
-  @test_throws ArgumentError simulation_range(a; years = 500, seed = 1, batches = 1)
+  @test_throws ArgumentError("batches must be at least 2, got 1") simulation_range(a; years = 500, seed = 1, batches = 1)
 end
 
 @testset "allocate_var known answers" begin
@@ -483,8 +483,8 @@ end
   o = run_model(b; years = 500, seed = 2, without = ["inflation"])
   @test z.gross == o.gross && z.net == o.net
   # Unknown names are refused
-  @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["nope"])
-  @test_throws ArgumentError simulation_range(a; years = 10, seed = 1, without = ["nope"])
+  @test_throws ArgumentError("unknown risk \"nope\" in without: use inflation, reserve, market, default, operational") run_model(a; years = 10, seed = 1, without = ["nope"])
+  @test_throws ArgumentError("unknown risk \"nope\" in without: use inflation, reserve, market, default, operational") simulation_range(a; years = 10, seed = 1, without = ["nope"])
   r = simulation_range(a; years = 1000, seed = 4, batches = 3, without = ["inflation"])
   ts = [vec(sum(run_model(a; years = 1000, seed = k, without = ["inflation"]).net, dims = 2)) for k in 4:6]
   v = [value_at_risk(x, 0.995) for x in ts]
@@ -627,7 +627,7 @@ end
   @test round.(CapitalModel.expected_payments(r.property); digits = 2) == [20.81, 6.01, 2.71, 0.37, 0.10]
   @test sum(CapitalModel.expected_payments(r.liability)) ≈ sum(chain_ladder(r.liability).reserves)
   # Every calendar year the triangle needs must have a rate
-  @test_throws ArgumentError CapitalModel.restate(r.property, Dict(y => 0.02 for y in 6:10))
+  @test_throws ArgumentError("need a rate for every calendar year from 5 to 10") CapitalModel.restate(r.property, Dict(y => 0.02 for y in 6:10))
   @test CapitalModel.restate(read_triangle(joinpath(@__DIR__, "..", "data", "triangle_property.csv")),
                              Dict(y => 0.0 for y in 5:10)).paid[1, 1] ≈ 13.79
 end
@@ -661,10 +661,10 @@ end
   u = simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 1)
   @test u == simulate_ultimate(t; years = 300, seed = 4, name = "liability", ntasks = 7)
   @test u[1:100] == simulate_ultimate(t; years = 100, seed = 4, name = "liability")
-  @test_throws ArgumentError simulate_reserve(t; years = -1, seed = 1, name = "x")
-  @test_throws ArgumentError simulate_ultimate(t; years = 10, seed = 1, name = "x", ntasks = 0)
+  @test_throws ArgumentError("years must be at least 0, got -1") simulate_reserve(t; years = -1, seed = 1, name = "x")
+  @test_throws ArgumentError("ntasks must be at least 1, got 0") simulate_ultimate(t; years = 10, seed = 1, name = "x", ntasks = 0)
   s = Triangle(tri([[50, 75, 90], [60, 90], [56]]))
-  @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
+  @test_throws ArgumentError("the error formulas need at least four origin years, got 3") simulate_reserve(s; years = 10, seed = 1, name = "x")
 end
 
 @testset "capital_summary splits capital over any columns, finds premiums by name, refuses duplicate columns" begin
@@ -790,7 +790,7 @@ end
   @testset "without takes reserve and refuses an unknown risk" begin
     # The names that without takes
     @test CapitalModel.check_without(["inflation", "reserve"]) === nothing
-    @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["reserves"])
+    @test_throws ArgumentError("unknown risk \"reserves\" in without: use inflation, reserve, market, default, operational") run_model(a; years = 10, seed = 1, without = ["reserves"])
   end
 end
 
@@ -1214,6 +1214,8 @@ end
   r = script_run("run_model.jl", "--years", "x")
   @test r.status == 2
   @test occursin("usage:", r.err)
+  @test occursin("run_model.jl: --years needs a whole number, got x\nusage:", r.err)
+  @test isempty(r.out)
 end
 
 @testset "scripts/run_model.jl prints the library's summary and range figures, and years.csv holds the library's years" begin
@@ -1388,6 +1390,8 @@ end
   r = script_run("compare_links.jl", "--bogus")
   @test r.status == 2
   @test occursin("usage:", r.err)
+  @test occursin("compare_links.jl: unknown option --bogus\nusage:", r.err)
+  @test isempty(r.out)
 end
 
 @testset "scripts/reserve_risk.jl prints class and view rows, reserves match, sds add; usage error exits 2" begin
@@ -1415,6 +1419,8 @@ end
   r = script_run("reserve_risk.jl", "--years", "1")
   @test r.status == 2
   @test occursin("usage:", r.err)
+  @test occursin("reserve_risk.jl: --years must be at least 2\nusage:", r.err)
+  @test isempty(r.out)
 end
 
 @testset "scripts/reserve_risk.jl prints in every row the library's formula error and the simulated sd, mean and 99.5% VaR" begin
@@ -1576,7 +1582,6 @@ end
 end
 
 @testset "read_rates says where a bad line is" begin
-  rates(p) = CapitalModel.read_rates(p)
   mktempdir() do d
     p = joinpath(d, "r.csv")
     write(p, "# c\ncalendar_year,rate\n\n2000,0.1\n2001,pq\n")
@@ -1601,6 +1606,28 @@ end
     write(p, "calendar_year,rate\n2000,-0.5\n2001,0.02\n")
     @test rates(p) == Dict(2000 => -0.5, 2001 => 0.02)
   end
+end
+
+@testset "load_reserves names the rates file and the triangle file when restate refuses them" begin
+  a = data_assumptions()
+  # A copy of the data files in a new directory, with the rates file changed by `f`
+  function copied_data(f)
+    local d = mktempdir()
+    foreach(p -> cp(p, joinpath(d, basename(p))), CapitalModel.reserve_files())
+    local p = joinpath(d, "claims_inflation.csv")
+    write(p, f(read(p, String)))
+    d
+  end
+  # Year 11 added to the rates: property's triangle, read first, ends in year 10
+  d = copied_data(s -> rstrip(s) * "\n11,0.030\n")
+  m = refusal(() -> load_reserves(a; dir = d))
+  @test m == "$(joinpath(d, "claims_inflation.csv")) and $(joinpath(d, "triangle_property.csv")): " *
+             "the rates end in calendar year 11, but the triangle's latest origin year is 10"
+  # Year 1's rate gone: property's triangle needs only years 5 to 10, liability's all ten
+  e = copied_data(s -> replace(s, r"^1,.*\n"m => ""))
+  n = refusal(() -> load_reserves(a; dir = e))
+  @test n == "$(joinpath(e, "claims_inflation.csv")) and $(joinpath(e, "triangle_liability.csv")): " *
+             "need a rate for every calendar year from 1 to 10"
 end
 
 @testset "compare_links.jl refuses --table with --years or --seed" begin
@@ -1737,7 +1764,6 @@ end
     @test refusal(() -> read_triangle(p)) == "$p: line 1: the header must start with origin_year"
     write(p, "# a comment\n\nyear,paid_1,paid_2\n2000,1,2\n2001,1,\n")
     @test refusal(() -> read_triangle(p)) == "$p: line 3: the header must start with origin_year"
-    rates(q) = CapitalModel.read_rates(q)
     for text in ("", "# a comment\n")
       write(p, text); @test refusal(() -> rates(p)) == "$p: the header must be calendar_year,rate"
     end
@@ -1999,6 +2025,34 @@ end
   a = load_assumptions(changed(set("reinsurance.property.premium", 55.4)))
   @test a["reinsurance.property.premium"] == a["premium.property.gross"]
   @test CapitalModel.net_premiums(a)[1] == 0
+end
+
+@testset "net_premiums and loss_ratios refuse impossible premiums changed in memory" begin
+  a = data_assumptions()
+  G, L, R = "premium.property.gross", "premium.liability.gross", "reinsurance.property.premium"
+  np(b; cover = true) = refusal(() -> CapitalModel.net_premiums(b; cover = cover))
+  @test np(with(a, R => 60.0)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got $(55.4 - 60.0)"
+  @test np(with(a, G => -1.0); cover = false) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got -1.0"
+  @test np(with(a, G => Inf)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got Inf"
+  @test np(with(a, R => NaN)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got NaN"
+  @test np(with(a, L => -1.0)) ==
+        "net_premiums: the liability net premium must be a finite number of at least 0, got -1.0"
+  @test np(with(a, L => Inf); cover = false) ==
+        "net_premiums: the liability net premium must be a finite number of at least 0, got Inf"
+  # A net premium of exactly 0 is allowed, as load_assumptions allows it
+  @test CapitalModel.net_premiums(with(a, R => 55.4)) == [0.0, 40.0]
+  for (id, v) in ((G, 0.0), (G, -1.0), (G, NaN), (L, Inf), (L, 0.0))
+    @test refusal(() -> loss_ratios(with(a, id => v))) ==
+          "loss_ratios: $id must be a finite number above 0, got $v"
+  end
+  # Valid assumptions give exactly what the unchanged arithmetic gives
+  @test CapitalModel.net_premiums(a) == [a[G] - a[R], a[L]]
+  @test CapitalModel.net_premiums(a; cover = false) == [a[G], a[L]]
+  @test loss_ratios(a).model == CapitalModel.expected_gross_losses(a) ./ [a[G], a[L]]
 end
 
 @testset "load_assumptions reports the first fault" begin

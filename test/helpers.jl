@@ -50,6 +50,11 @@ end
 # (nothing if it is accepted).
 said(f!) = (local p = changed(f!); (p, refusal(() -> load_assumptions(p))))
 
+# --- The claims inflation file ------------------------------------------------
+
+# The calendar year => rate table that read_rates reads from the file at `p`.
+rates(p) = CapitalModel.read_rates(p)
+
 # --- Statistics ---------------------------------------------------------------
 
 m(x) = sum(x) / length(x)                                  # mean

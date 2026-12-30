@@ -280,7 +280,7 @@ the valuation date before the chain ladder is fitted. Origin year i after k
 years is paid in calendar year c = i + k - 1, and the latest diagonal is
 calendar year 10. `restate` refuses a rates table whose last year is not the
 triangle's latest origin year, so `claims_inflation.csv` cannot gain a later
-year before the triangles do. Each yearly (not cumulative) payment is multiplied by
+year before the triangles do. `load_reserves` names both files in that refusal. Each yearly (not cumulative) payment is multiplied by
 (1 + rate in c)^0.5, for the half year of inflation since it was paid on
 average, and by (1 + rate) for every later year up to 10. The payments are
 then added up again. Restating does not lower the risk: liability's one-year

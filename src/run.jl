@@ -81,11 +81,18 @@ end
     net_premiums(a; cover = true) -> [property, liability]
 
 Gross premium less the reinsurance premium, which only property pays. Without
-the cover, net premium is gross premium.
+the cover, net premium is gross premium. Throws an `ArgumentError` if a net
+premium would be negative or not finite, as from assumptions changed after
+`load_assumptions` (which refuses such a file); a net premium of 0 is allowed.
 """
 function net_premiums(a::Assumptions; cover::Bool = true)::Vector{Float64}
-  p = num(a, "premium.property.gross") - (cover ? num(a, "reinsurance.property.premium") : 0.0)
-  [p, num(a, "premium.liability.gross")]
+  p = [num(a, "premium.property.gross") - (cover ? num(a, "reinsurance.property.premium") : 0.0),
+       num(a, "premium.liability.gross")]
+  for (class, v) in zip(("property", "liability"), p)
+    possible_net_premium(v) ||
+      throw(ArgumentError("net_premiums: the $class net premium must be a finite number of at least 0, got $v"))
+  end
+  p
 end
 
 """
@@ -93,7 +100,8 @@ end
 
 One net premium per column of `classes`, by name: `property` and `liability`
 take theirs from `net_premiums`, and every other column takes 0. Throws an
-`ArgumentError` if a name is repeated.
+`ArgumentError` if a name is repeated, or if
+`net_premiums` refuses the premiums.
 """
 function column_premiums(a::Assumptions, classes::AbstractVector{<:AbstractString};
                          cover::Bool = true)::Vector{Float64}

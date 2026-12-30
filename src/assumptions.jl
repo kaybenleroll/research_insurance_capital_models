@@ -131,6 +131,13 @@ function check_complete(found, path::AbstractString)
   nothing
 end
 
+# The premium rules, the one place they are written: shared by check_premiums
+# (so load_assumptions), net_premiums and loss_ratios, which also refuse values
+# changed in memory after loading. A premium that is divided by must be a finite
+# number above 0; a net premium a finite number of at least 0.
+premium_to_divide_by(g::Real) = isfinite(g) && g > 0
+possible_net_premium(p::Real) = isfinite(p) && p >= 0
+
 # Throw an ArgumentError, naming `source` and the ids, unless the premiums fit
 # together: each gross premium above 0 (loss_ratios divides by it), and the
 # reinsurance premium no greater than the property gross premium (or the net
@@ -139,11 +146,11 @@ end
 function check_premiums(a::Assumptions; source = "assumptions")
   for id in ("premium.property.gross", "premium.liability.gross")
     g = num(a, id)
-    g > 0 || throw(ArgumentError("$source: $id must be above 0, got $g"))
+    premium_to_divide_by(g) || throw(ArgumentError("$source: $id must be above 0, got $g"))
   end
   g = num(a, "premium.property.gross")
   r = num(a, "reinsurance.property.premium")
-  r <= g || throw(ArgumentError("$source: reinsurance.property.premium ($r) must not be above premium.property.gross ($g)"))
+  possible_net_premium(g - r) || throw(ArgumentError("$source: reinsurance.property.premium ($r) must not be above premium.property.gross ($g)"))
   nothing
 end
 
@@ -196,10 +203,16 @@ end
 
 The plan's loss ratios as given, beside the model's: expected gross loss,
 computed from the loss parameters, over gross premium. The simulation never
-reads a plan value (`docs/capital-models.md` section 10.1).
+reads a plan value (`docs/capital-models.md` section 10.1). Throws an
+`ArgumentError` if a gross premium is 0, negative or not finite.
 """
 function loss_ratios(a::Assumptions)
-  premium = [num(a, "premium.property.gross"), num(a, "premium.liability.gross")]
+  ids = ("premium.property.gross", "premium.liability.gross")
+  premium = [num(a, id) for id in ids]
+  for (id, g) in zip(ids, premium)
+    premium_to_divide_by(g) ||
+      throw(ArgumentError("loss_ratios: $id must be a finite number above 0, got $g"))
+  end
   (plan = [num(a, "plan.property.loss_ratio"), num(a, "plan.liability.loss_ratio")],
    model = expected_gross_losses(a) ./ premium)
 end

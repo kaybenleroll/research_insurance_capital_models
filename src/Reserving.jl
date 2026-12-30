@@ -440,7 +440,8 @@ once each, take the SHA-256 of the bytes read, and parse those same bytes, so
 that a file changed during a run cannot be given a hash that does not match
 the figures. `hashes` maps `assumptions_sha256` and `<file name without
 extension>_sha256` of each reserve file to the hex digest: the keys that
-scripts/run_model.jl writes to run.toml.
+scripts/run_model.jl writes to run.toml. A `restate` refusal passes through
+`load_reserves`, so its message names the rates file and the triangle file.
 """
 function load_run_data(dir::AbstractString = DATA_DIR)
   path = joinpath(dir, "assumptions.toml")

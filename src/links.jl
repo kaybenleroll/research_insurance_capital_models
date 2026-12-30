@@ -66,6 +66,12 @@ link_scores(link::Link, n::Integer; seed::Integer)::Matrix{Float64} =
   link_scores(link, n, seeded_rng(seed))
 
 # The scores of `link_scores`, drawn from the generator `rng`.
+# The links are a small closed set, so they are told apart by an `isa` chain
+# rather than one method per link: a new link needs parse_link, link_spec,
+# assumed_link, LINK_TYPES and the usage text changed as well, so dispatch would
+# not make it a one-place change, and the chain keeps in one loop the draws
+# every link shares: z1 and z2 are drawn for every row, before the t link's
+# chi-square draw, which the seeded output depends on.
 function link_scores(link::Link, n::Integer, rng)::Matrix{Float64}
   n >= 0 || throw(ArgumentError("n must be at least 0, got $n"))
   s = Matrix{Float64}(undef, n, 2)

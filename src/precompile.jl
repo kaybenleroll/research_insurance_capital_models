@@ -7,6 +7,10 @@
 # to a temporary directory. The image build copies only src/, so the workload
 # is skipped there. A bad data file must not stop the package loading, so a
 # failure is a warning; the script that reads the file then reports the fault.
+# An interrupt (Ctrl-C) is rethrown, so that it stops the precompilation. Any
+# other error is a warning too, even one from a fault in the code rather than
+# the data: the package still loads, the workload only saves compile time, and
+# the tests and scripts then run the same code and report the fault.
 using PrecompileTools: @setup_workload, @compile_workload
 
 @setup_workload begin
@@ -36,6 +40,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         end
       end
     catch e
+      e isa InterruptException && rethrow()
       @warn "precompile workload failed; CapitalModel loads without it" exception = (e, catch_backtrace())
     end
   end

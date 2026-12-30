@@ -7,6 +7,9 @@ const TOL = 1e-9
 # and `simulation_range` use it, and so do the scripts. Their output keys
 # (`var995`, `tvar995`, `allocated_tvar995_<column>` and the like) name the
 # level, so a change here means renaming them, and the scripts that read them.
+# The keys are written by hand, not built from this constant: they are the
+# names of the output (the printed summary, the scripts' CSV, README.md), and a
+# key built from the value would rename the output silently when it changed.
 const CONFIDENCE = 0.995
 
 # Number of years in the tail, n(1 - p), snapped to a whole number when

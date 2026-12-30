@@ -240,6 +240,7 @@ end
   r = loss_ratios(a)
   @test r.plan ≈ [0.85, 0.82]
   @test r.model ≈ [49.35 / 55.4, 34.55 / 40]
+  @test r.model ≈ CapitalModel.expected_gross_losses(a) ./ [a["premium.property.gross"], a["premium.liability.gross"]]
   # Broken copies of the file are refused: see "load_assumptions says what is wrong"
   # A negative link is a valid assumption
   @test load_assumptions(changed(set("link.rho", -0.25)))["link.rho"] == -0.25

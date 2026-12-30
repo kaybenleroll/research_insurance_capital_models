@@ -143,15 +143,27 @@ origin year `i` falls in year `i`. They add up to the total reserve.
 function expected_payments(t::Triangle)::Vector{Float64}
   n = size(t.paid, 1)
   f, _ = cl_factors(t.paid)
-  out = zeros(n - 1 + (t.tail > 1))
+  out = zeros(future_years(t))
   for i in 1:n
-    c = latest(t, i)
-    for k in (n + 1 - i):(n - 1)
-      out[k - (n - i)] += c * (f[k] - 1)   # column k + 1 is reached in year k + i - n
-      c *= f[k]
-    end
-    t.tail > 1 && (out[i] += c * (t.tail - 1))
+    add_payments!(out, t, f, i, latest(t, i), n + 1 - i)
   end
+  out
+end
+
+# Add to `out[j]`, the payments of future calendar year `j`, those of origin year
+# `i` as it develops by the factors `f` from amount `c` in column `k0`: the step
+# from column `k` to `k + 1` is paid in year `k + i - n`; then, with a tail
+# above 1, the tail lump in year `i`. The one place this rule is written, for
+# `expected_payments` and `simulate_reserve`, whose reserve columns value the
+# one against the other.
+function add_payments!(out::AbstractVector{Float64}, t::Triangle, f::AbstractVector{Float64},
+                       i::Int, c::Float64, k0::Int)
+  n = size(t.paid, 1)
+  for k in k0:(n - 1)
+    out[k + i - n] += c * (f[k] - 1)
+    c *= f[k]
+  end
+  t.tail > 1 && (out[i] += c * (t.tail - 1))
   out
 end
 
@@ -210,29 +222,23 @@ amount at the last column. Throws an `ArgumentError` for fewer than four origin
 years.
 """
 function mack_errors(t::Triangle)
-  n = size(t.paid, 1)
-  f, s, s2 = mack_parameters(t)
-  q = s2 ./ f .^ 2
-  qt = tail_q(t, s2)
-  u = chain_ladder(t).ultimates
-  mse = zeros(n)
-  est = zeros(n)                       # estimation part, shared between years
-  for i in 1:n
-    c = latest(t, i)
-    proc = 0.0
-    for k in (n + 1 - i):(n - 1)
-      proc += q[k] / c
-      est[i] += q[k] / s[k]
-      c *= f[k]
+  reserve_errors(t) do p
+    n = p.n
+    mse = zeros(n)
+    est = zeros(n)                     # estimation part, shared between years
+    for i in 1:n
+      c = latest(t, i)
+      proc = 0.0
+      for k in (n + 1 - i):(n - 1)
+        proc += p.q[k] / c
+        est[i] += p.q[k] / p.s[k]
+        c *= p.f[k]
+      end
+      proc += p.qt / c                 # c is now the amount at the last column
+      mse[i] = p.u[i]^2 * (proc + est[i])
     end
-    proc += qt / c                     # c is now the amount at the last column
-    mse[i] = u[i]^2 * (proc + est[i])
+    mse, est
   end
-  total = sum(mse)
-  for i in 1:(n - 1), j in (i + 1):n
-    total += 2 * u[i] * u[j] * est[i]
-  end
-  (by_year = sqrt.(mse), total = sqrt(total))
 end
 
 """
@@ -244,26 +250,36 @@ Merz and Wuthrich's standard error of the one-year claims development result
 Throws an `ArgumentError` for fewer than four origin years.
 """
 function merz_wuthrich_errors(t::Triangle)
+  reserve_errors(t) do p
+    n = p.n
+    splus = [p.s[k] + t.paid[n + 1 - k, k] for k in 1:(n - 1)]
+    mse = zeros(n)
+    e = zeros(n)
+    mse[1] = p.u[1]^2 * p.qt / latest(t, 1)
+    for i in 2:n
+      a = n + 1 - i
+      e[i] = p.q[a] / p.s[a]
+      for k in (a + 1):(n - 1)
+        e[i] += t.paid[n + 1 - k, k] / splus[k] * p.q[k] / p.s[k]
+      end
+      mse[i] = p.u[i]^2 * (p.q[a] / latest(t, i) + e[i])
+    end
+    mse, e
+  end
+end
+
+# What the two error formulas share: Mack's parameters, q_k = sigma_k^2 / f_k^2,
+# the tail's q (`tail_q`) and the ultimates, given to `parts`, which returns each
+# origin year's mean squared error and its estimation part e; then the total,
+# which adds 2 u_i u_j e_i for every pair of years i < j, and the square roots.
+function reserve_errors(parts::Function, t::Triangle)
   n = size(t.paid, 1)
   f, s, s2 = mack_parameters(t)
-  q = s2 ./ f .^ 2
-  qt = tail_q(t, s2)
-  u = chain_ladder(t).ultimates
-  splus = [s[k] + t.paid[n + 1 - k, k] for k in 1:(n - 1)]
-  mse = zeros(n)
-  e = zeros(n)
-  mse[1] = u[1]^2 * qt / latest(t, 1)
-  for i in 2:n
-    a = n + 1 - i
-    e[i] = q[a] / s[a]
-    for k in (a + 1):(n - 1)
-      e[i] += t.paid[n + 1 - k, k] / splus[k] * q[k] / s[k]
-    end
-    mse[i] = u[i]^2 * (q[a] / latest(t, i) + e[i])
-  end
+  p = (n = n, f = f, s = s, q = s2 ./ f .^ 2, qt = tail_q(t, s2), u = chain_ladder(t).ultimates)
+  mse, e = parts(p)
   total = sum(mse)
   for i in 1:(n - 1), j in (i + 1):n
-    total += 2 * u[i] * u[j] * e[i]
+    total += 2 * p.u[i] * p.u[j] * e[i]
   end
   (by_year = sqrt.(mse), total = sqrt(total))
 end
@@ -484,13 +500,10 @@ function simulate_reserve(t::Triangle; years::Integer, seed::Integer, name::Abst
         out[y, 1] += next[i] - latest(t, i)
       end
       _, fn = reestimate(t, next)
+      # The oldest year (i = 1) is left out: its tail, if any, is in next year's payment.
+      row = view(out, y, :)
       for i in 2:n
-        c = next[i]
-        for k in (n + 2 - i):(n - 1)
-          out[y, k + i - n] += c * (fn[k] - 1)
-          c *= fn[k]
-        end
-        t.tail > 1 && (out[y, i] += c * (t.tail - 1))
+        add_payments!(row, t, fn, i, next[i], n + 2 - i)
       end
     end
   end

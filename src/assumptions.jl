@@ -131,6 +131,22 @@ function check_complete(found, path::AbstractString)
   nothing
 end
 
+# Throw an ArgumentError, naming `source` and the ids, unless the premiums fit
+# together: each gross premium above 0 (loss_ratios divides by it), and the
+# reinsurance premium no greater than the property gross premium (or the net
+# premium of net_premiums would be negative). Each value has already passed its
+# own rule. A cross-field check, like check_operational.
+function check_premiums(a::Assumptions; source = "assumptions")
+  for id in ("premium.property.gross", "premium.liability.gross")
+    g = num(a, id)
+    g > 0 || throw(ArgumentError("$source: $id must be above 0, got $g"))
+  end
+  g = num(a, "premium.property.gross")
+  r = num(a, "reinsurance.property.premium")
+  r <= g || throw(ArgumentError("$source: reinsurance.property.premium ($r) must not be above premium.property.gross ($g)"))
+  nothing
+end
+
 """
     load_assumptions(path) -> Assumptions
 
@@ -138,7 +154,9 @@ Read a TOML file of `[[assumption]]` tables, each with `id`, `value`, `unit`,
 `owner`, `reason`, `alternatives` (an array), `disproof` and `invented` (a
 boolean). Plan loss ratios must also have `gap_reason`. Throws an
 `ArgumentError` if an entry lacks a field, if an id is repeated, missing or
-unknown, or if a value has the wrong type or is out of range.
+unknown, or if a value has the wrong type or is out of range, if a gross
+premium is 0, if the reinsurance premium is above the property gross premium,
+or if the operational costs do not fit together.
 """
 function load_assumptions(path::AbstractString)::Assumptions
   list = assumption_list(TOML.parsefile(path), path)
@@ -151,6 +169,7 @@ function load_assumptions(path::AbstractString)::Assumptions
   check_complete(keys(entries), path)
   a = Assumptions(entries)
   check_operational(a; source = path)
+  check_premiums(a; source = path)
   a
 end
 

@@ -363,6 +363,12 @@ end
   @test CapitalModel.fixed(0.1234, 0) == "0"
 end
 
+@testset "fixed gives Inf, -Inf and NaN as Julia prints them, whatever the digits" begin
+  @test CapitalModel.fixed(Inf, 3) == "Inf"
+  @test CapitalModel.fixed(-Inf, 3) == "-Inf"
+  @test CapitalModel.fixed(NaN, 3) == "NaN"
+end
+
 @testset "Years is checked when built" begin
   @test_throws ArgumentError Years(["a"], ones(2, 1), ones(3, 1))
   @test_throws ArgumentError Years(["a", "b"], ones(2, 1), ones(2, 1))
@@ -1912,6 +1918,46 @@ end
   @test refusal(() -> cc(String[])) == "f.toml: id own_funds is missing"
 end
 
+@testset "read_years refuses NaN, Inf and -Inf cells naming file, line and column, and a repeated class naming the file" begin
+  mktempdir() do d
+    p = joinpath(d, "y.csv")
+    for v in ("NaN", "Inf", "-Inf")
+      write(p, "year,a_gross,a_net\n1,5,4\n2,$v,4\n")
+      @test refusal(() -> read_years(p)) == "$p: line 3, column 2 (a_gross): \"$v\" is not a finite number"
+      write(p, "year,a_gross,a_net\n1,5,4\n2,5,$v\n")
+      @test refusal(() -> read_years(p)) == "$p: line 3, column 3 (a_net): \"$v\" is not a finite number"
+    end
+    write(p, "year,a_gross,a_net,b_gross,b_net,a_gross,a_net\n1,5,4,3,3,2,2\n")
+    @test refusal(() -> read_years(p)) == "$p: class names must differ, got a, b, a"
+  end
+end
+
+@testset "read_years reads negative losses as they are (market_reserves is negative when yields rise)" begin
+  mktempdir() do d
+    p = joinpath(d, "y.csv")
+    write(p, "year,a_gross,a_net,market_reserves_gross,market_reserves_net\n1,-5,-4,-2.5,-2.5\n")
+    r = read_years(p)
+    @test r.classes == ["a", "market_reserves"]
+    @test r.gross == [-5.0 -2.5]
+    @test r.net == [-4.0 -2.5]
+  end
+end
+
+@testset "load_assumptions needs gross premiums above 0 and reinsurance no greater than property's gross" begin
+  p, m = said(set("premium.property.gross", 0))
+  @test m == "$p: premium.property.gross must be above 0, got 0.0"
+  p, m = said(e -> (set("premium.property.gross", 0)(e); set("reinsurance.property.premium", 0)(e)))
+  @test m == "$p: premium.property.gross must be above 0, got 0.0"
+  p, m = said(set("premium.liability.gross", 0))
+  @test m == "$p: premium.liability.gross must be above 0, got 0.0"
+  p, m = said(set("reinsurance.property.premium", 60))
+  @test m == "$p: reinsurance.property.premium (60.0) must not be above premium.property.gross (55.4)"
+  # Equal is allowed: the net property premium is then 0
+  a = load_assumptions(changed(set("reinsurance.property.premium", 55.4)))
+  @test a["reinsurance.property.premium"] == a["premium.property.gross"]
+  @test CapitalModel.net_premiums(a)[1] == 0
+end
+
 @testset "load_assumptions reports the first fault" begin
   # A bad value in one entry comes before a missing field in the next
   p, m = said(e -> (e[3]["value"] = -7; delete!(e[4], "owner")))
@@ -2012,6 +2058,16 @@ end
         "no column named reserve in liability, property"
   @test refusal(() -> M.class_column(["property", "liability", "property"], "property")) ==
         "column property appears 2 times in property, liability, property"
+end
+
+@testset "run_model steps: check_property_first accepts property first and refuses any other order" begin
+  M = CapitalModel
+  @test M.check_property_first(["property", "liability"]) === nothing
+  @test M.check_property_first(M.simulate_losses(data_assumptions(); years = 3, seed = 1).classes) === nothing
+  @test refusal(() -> M.check_property_first(["liability", "property"])) ==
+        "property must be the first class, the one link_years leaves in place, got liability, property"
+  @test refusal(() -> M.check_property_first(["liability", "reserve"])) ==
+        "no column named property in liability, reserve"
 end
 
 @testset "run_model steps: apply_cover! recovers on property by name in any order, lowers net; unknown refused" begin

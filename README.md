@@ -54,6 +54,10 @@ To use another engine, set `CONTAINER_ENGINE`, for example
 `CONTAINER_ENGINE=docker just test`.
 
 Tests use Julia's standard `Test` library and run with `Pkg.test()`.
+They need more than one thread, as several of them check that a result is the
+same however the work is split into tasks: `just test` runs them on four
+(`julia --project=. --threads=4 -e 'using Pkg; Pkg.test()'`), and on one
+thread the run warns and fails.
 Scripts run with `--threads=auto`, and receive the current commit as
 `CODE_VERSION` and the image name as `IMAGE`. Write script output under
 `out/`, which git ignores.

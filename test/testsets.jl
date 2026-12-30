@@ -30,9 +30,48 @@ end
   @test allocate_tvar([10.0 0.0; 0.0 10.0; 1.0 1.0; 0.0 0.0], 0.75) ≈ [5, 5]
   @test allocate_tvar([4 1; 1 2; 2 0; 0 0.5], 0.625) ≈ [(4 + 0.5) / 1.5, (1 + 1) / 1.5]
   @test value_at_risk(collect(1.0:10.0), 0.7) == 7
+  # One value: it is both the VaR and the TVaR, at any p
+  for p in (0.5, 0.995)
+    @test value_at_risk([5.0], p) == 5.0
+    @test tail_value_at_risk([5.0], p) == 5.0
+  end
   for p in (0, 1, 1 - 1e-12)
     @test_throws ArgumentError tail_value_at_risk(twenty_net_totals, p)
   end
+end
+
+@testset "years -1 is refused by name, 0 gives no rows and 1 one row; simulation_range needs a year; an unknown link.type is named" begin
+  a = data_assumptions()
+  tl = load_reserves(a).liability
+  below = "years must be at least 0, got -1"
+  @test refusal(() -> run_model(a; years = -1, seed = 1)) == below
+  @test refusal(() -> simulation_range(a; years = -1, seed = 1)) == below
+  @test refusal(() -> simulate_reserve(tl; years = -1, seed = 1, name = "x")) == below
+  @test refusal(() -> simulate_ultimate(tl; years = -1, seed = 1, name = "x")) == below
+  every_column = ["property", "liability", "reserve_property", "reserve_liability",
+                  "market_assets", "market_reserves", "default", "operational"]
+  # No years: no rows, with every risk's column; no total to take the VaR of
+  y0 = run_model(a; years = 0, seed = 1)
+  @test y0.classes == every_column && size(y0.gross) == size(y0.net) == (0, 8)
+  @test size(simulate_reserve(tl; years = 0, seed = 1, name = "x")) == (0, 10)
+  @test length(simulate_ultimate(tl; years = 0, seed = 1, name = "x")) == 0
+  @test refusal(() -> simulation_range(a; years = 0, seed = 1)) == "need at least one value"
+  # One year: one row; each run's VaR and TVaR are its one total, so the ranges agree
+  y1 = run_model(a; years = 1, seed = 1)
+  @test y1.classes == every_column && size(y1.gross) == size(y1.net) == (1, 8)
+  @test size(simulate_reserve(tl; years = 1, seed = 1, name = "x")) == (1, 10)
+  @test length(simulate_ultimate(tl; years = 1, seed = 1, name = "x")) == 1
+  r1 = simulation_range(a; years = 1, seed = 1)
+  @test r1.var995 == r1.tvar995
+  # A link.type that load_assumptions would refuse, set in memory on a copy
+  b = with(a, "link.type" => "frank")
+  @test refusal(() -> CapitalModel.assumed_link(b)) == "unknown link.type frank"
+  @test a["link.type"] == "gaussian"
+  # Not tested, by the decision of #119: the catch in src/precompile.jl, which
+  # turns a failed precompile workload into a warning. It runs only while the
+  # package is precompiled, so a test would have to copy the tree, break a data
+  # file and precompile the copy afresh in a new process: the cost of a full
+  # precompilation, for one warning.
 end
 
 @testset "read_years takes class names from header pairs and refuses unpaired gross and net columns" begin
@@ -473,6 +512,19 @@ end
   @test isapprox(on.gross[:, 1] .- off.gross[:, 1], (s.attritional[:, 1] .+ s.large[:, 1]) .* (f .- 1); atol = 1e-9)
 end
 
+@testset "payment_pattern gives each class's shares of the ultimate by development year, as worked by hand" begin
+  r = load_reserves(data_assumptions())
+  wp, wl = CapitalModel.payment_pattern(r.property), CapitalModel.payment_pattern(r.liability)
+  # Against the helper's working from the chain-ladder factors and the tail
+  @test wp ≈ pattern(r.property) rtol = 1e-12
+  @test wl ≈ pattern(r.liability) rtol = 1e-12
+  # Property: six development years, no tail; liability: ten and its tail
+  @test round.(wp; digits = 4) == [0.5061, 0.3498, 0.0803, 0.0550, 0.0063, 0.0024]
+  @test round.(wl; digits = 4) == [0.1811, 0.2166, 0.1841, 0.1572, 0.0869, 0.0600, 0.0475, 0.0254, 0.0177, 0.0136, 0.0099]
+  @test wl[end] ≈ 0.01 / 1.01 rtol = 1e-12
+  @test sum(wp) ≈ 1 && sum(wl) ≈ 1
+end
+
 tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in eachindex(r)]
 # The published triangles live in test/fixtures; a missing file fails the tests.
 fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
@@ -510,9 +562,9 @@ fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
   @test near(chain_ladder(s).reserves, [0, 18, 44.8], 1e-9)
   @test near(one_year_result(s, [90, 108, 96]).loss, [0, 0, 14.4], 1e-9)
   @test near(one_year_result(s, [90, 108, 84]).loss, [0, 0, 0], 1e-9)
-  @test_throws ArgumentError mack_errors(s)
-  @test_throws ArgumentError merz_wuthrich_errors(s)
-  @test_throws ArgumentError one_year_result(s, [90, 108])
+  @test refusal(() -> mack_errors(s)) == "the error formulas need at least four origin years, got 3"
+  @test refusal(() -> merz_wuthrich_errors(s)) == "the error formulas need at least four origin years, got 3"
+  @test refusal(() -> one_year_result(s, [90, 108])) == "need one next amount per origin year (3), got 2"
   # A tail: the oldest year's reserve, and its error, which is all process
   w = Triangle(t.paid; tail = 1.01)
   @test chain_ladder(w).reserves[1] ≈ 0.01 * t.paid[1, 10]
@@ -520,18 +572,19 @@ fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
   @test merz_wuthrich_errors(w).by_year[1] ≈ mack_errors(w).by_year[1] > 0
   @test mack_errors(w).total > u.total && merz_wuthrich_errors(w).total > e.total
   # Badly formed triangles are refused
-  @test_throws ArgumentError Triangle(ones(3, 2))
-  @test_throws ArgumentError Triangle(ones(3, 3))
-  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [56]]); tail = 0.99)
-  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, NaN], [56]]))
-  @test_throws ArgumentError Triangle(tri([[50, 75, 90], [60, 90], [-56]]))
+  @test refusal(() -> Triangle(ones(3, 2))) == "a triangle must be square, got 3 by 2"
+  @test refusal(() -> Triangle(ones(3, 3))) == "cell (2, 3) is in the future and must be NaN"
+  @test refusal(() -> Triangle(tri([[50, 75, 90], [60, 90], [56]]); tail = 0.99)) ==
+        "tail must be a finite number of at least 1, got 0.99"
+  @test refusal(() -> Triangle(tri([[50, 75, 90], [60, NaN], [56]]))) == "cell (2, 2) must be a positive number, got NaN"
+  @test refusal(() -> Triangle(tri([[50, 75, 90], [60, 90], [-56]]))) == "cell (3, 1) must be a positive number, got -56.0"
   mktempdir() do d
     p = joinpath(d, "t.csv")
     write(p, "# a source\norigin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90,\n# a note\n3,56,,\n")
     @test isequal(read_triangle(p).paid, s.paid)
     @test read_triangle(p; tail = 1.05).tail == 1.05
     write(p, "origin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90\n3,56,,\n")
-    @test_throws ArgumentError read_triangle(p)
+    @test refusal(() -> read_triangle(p)) == "$p: line 3 has 3 fields, expected 4"
   end
 end
 
@@ -1359,6 +1412,17 @@ end
   # The reserve columns are the triangles' one-year losses
   @test col(other, "reserve_property") != col(base, "reserve_property")
   @test col(other, "reserve_liability") != col(base, "reserve_liability")
+  # With inflation and market risk off, each reserve column is the bootstrap's
+  # rows of the triangles given, valued, less the opening value, in linked order
+  for (given, rs) in (("as loaded", r), ("raised", q))
+    unlinked = run_model(a; years = 300, seed = 4, reserves = rs, without = ["inflation", "market"])
+    for (name, t) in (("property", rs.property), ("liability", rs.liability))
+      rows = simulate_reserve(t; years = 300, seed = 4, name = name)
+      opening = value_payments(a, CapitalModel.expected_payments(t))
+      @test isapprox(sort(col(unlinked, "reserve_" * name)),
+                     sort([value_payments(a, rows[i, :]) - opening for i in 1:300]); atol = 1e-9)
+    end
+  end
   # Without the risks that use the triangles, the losses do not depend on them
   w = ["inflation", "reserve", "market"]
   @test run_model(a; years = 300, seed = 4, without = w, reserves = q).net ==
@@ -1669,6 +1733,20 @@ end
     "operational.catastrophe_multiplier", "plan.property.loss_ratio", "plan.liability.loss_ratio"]
   @test allunique(M.ASSUMPTION_IDS)
   @test all(id -> haskey(M.RULE_OF_ID, id), M.ASSUMPTION_IDS) && length(M.RULE_OF_ID) == 42
+  # Which rule each id has: these ten, and AT_LEAST_0 for every other id
+  not_at_least_0 = Dict(
+    "link.type" => M.ONE_OF_LINK_TYPES,
+    "link.rho" => M.MINUS_1_TO_1, "link.reserve_property.rho" => M.MINUS_1_TO_1,
+    "link.reserve_liability.rho" => M.MINUS_1_TO_1,
+    "link.degrees_of_freedom" => M.AT_LEAST_0_1,
+    "reserve.liability.tail_factor" => M.AT_LEAST_1,
+    "economy.inflation.carry_over" => M.ZERO_TO_1,
+    "credit.default_probability" => M.ZERO_TO_1, "credit.default_probability_stressed" => M.ZERO_TO_1,
+    "credit.loss_given_default" => M.ZERO_TO_1)
+  @test length(not_at_least_0) == 10 && issubset(keys(not_at_least_0), M.ASSUMPTION_IDS)
+  for id in M.ASSUMPTION_IDS
+    @test (id => M.RULE_OF_ID[id]) == (id => get(not_at_least_0, id, M.AT_LEAST_0))
+  end
 end
 
 @testset "real_within accepts reals inside bounds; rejects those outside, Bool, text, NaN, and Inf if finite" begin

@@ -2027,6 +2027,34 @@ end
   @test CapitalModel.net_premiums(a)[1] == 0
 end
 
+@testset "net_premiums and loss_ratios refuse impossible premiums changed in memory" begin
+  a = data_assumptions()
+  G, L, R = "premium.property.gross", "premium.liability.gross", "reinsurance.property.premium"
+  np(b; cover = true) = refusal(() -> CapitalModel.net_premiums(b; cover = cover))
+  @test np(with(a, R => 60.0)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got $(55.4 - 60.0)"
+  @test np(with(a, G => -1.0); cover = false) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got -1.0"
+  @test np(with(a, G => Inf)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got Inf"
+  @test np(with(a, R => NaN)) ==
+        "net_premiums: the property net premium must be a finite number of at least 0, got NaN"
+  @test np(with(a, L => -1.0)) ==
+        "net_premiums: the liability net premium must be a finite number of at least 0, got -1.0"
+  @test np(with(a, L => Inf); cover = false) ==
+        "net_premiums: the liability net premium must be a finite number of at least 0, got Inf"
+  # A net premium of exactly 0 is allowed, as load_assumptions allows it
+  @test CapitalModel.net_premiums(with(a, R => 55.4)) == [0.0, 40.0]
+  for (id, v) in ((G, 0.0), (G, -1.0), (G, NaN), (L, Inf), (L, 0.0))
+    @test refusal(() -> loss_ratios(with(a, id => v))) ==
+          "loss_ratios: $id must be a finite number above 0, got $v"
+  end
+  # Valid assumptions give exactly what the unchanged arithmetic gives
+  @test CapitalModel.net_premiums(a) == [a[G] - a[R], a[L]]
+  @test CapitalModel.net_premiums(a; cover = false) == [a[G], a[L]]
+  @test loss_ratios(a).model == CapitalModel.expected_gross_losses(a) ./ [a[G], a[L]]
+end
+
 @testset "load_assumptions reports the first fault" begin
   # A bad value in one entry comes before a missing field in the next
   p, m = said(e -> (e[3]["value"] = -7; delete!(e[4], "owner")))

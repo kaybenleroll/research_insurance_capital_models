@@ -43,7 +43,6 @@ result does not depend on the link, on inflation or on `ntasks`.
 """
 function operational_losses(a::Assumptions, catastrophe::AbstractVector{<:Real}; seed::Integer,
                             ntasks::Integer = Threads.nthreads())::Vector{Float64}
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   n = length(catastrophe)
   lambda = num(a, "operational.frequency")
   calm = Poisson(lambda)

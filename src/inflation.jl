@@ -23,7 +23,6 @@ the number of threads, and a shorter run is the start of a longer one.
 function inflation_factors(a::Assumptions; years::Integer, seed::Integer,
                            ntasks::Integer = Threads.nthreads())::Vector{Float64}
   years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   d = lognormal(1.0, num(a, "economy.inflation.cv"))
   f = Vector{Float64}(undef, years)
   function fill_rows!(rows)

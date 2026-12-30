@@ -27,7 +27,6 @@ function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
   n = length(catastrophe)
   length(recoveries) == n ||
     throw(ArgumentError("need one recovery per year ($n), got $(length(recoveries))"))
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   p = num(a, "credit.default_probability")
   ps = num(a, "credit.default_probability_stressed")
   lgd = num(a, "credit.loss_given_default")

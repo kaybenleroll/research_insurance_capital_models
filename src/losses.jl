@@ -54,7 +54,6 @@ on the number of threads, and the first `n` years of a longer run equal an
 function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
                          ntasks::Integer = Threads.nthreads())::Losses
   years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   pa = lognormal(num(a, "loss.property.attritional.mean"), num(a, "loss.property.attritional.cv"))
   pn = Poisson(num(a, "loss.property.large.frequency"))
   ps = lognormal(num(a, "loss.property.large.severity_mean"), num(a, "loss.property.large.severity_cv"))

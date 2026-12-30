@@ -471,7 +471,6 @@ not depend on `ntasks` or on the number of threads.
 function simulate_reserve(t::Triangle; years::Integer, seed::Integer, name::AbstractString,
                           ntasks::Integer = Threads.nthreads())::Matrix{Float64}
   years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   b = bootstrap_setup(t)
   n = b.n
   out = zeros(years, future_years(t))
@@ -510,7 +509,6 @@ resampled factors and then the tail.
 function simulate_ultimate(t::Triangle; years::Integer, seed::Integer, name::AbstractString,
                            ntasks::Integer = Threads.nthreads())::Vector{Float64}
   years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
-  ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   b = bootstrap_setup(t)
   n = b.n
   out = zeros(years)

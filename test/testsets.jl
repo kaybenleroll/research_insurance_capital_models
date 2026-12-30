@@ -2,40 +2,40 @@
 # A file of their own, so that each is compiled by itself and not all of them as
 # one block.
 
-@testset "Twenty years" begin
-  @test y.classes == ["property", "liability"]
-  @test size(y.net) == (20, 2)
-  @test sum(y.net, dims = 1) ≈ [919 691]
-  @test y.gross[19, 1] == 98
-  @test y.gross[20, 1] == 130
-  @test y.gross[1:18, :] == y.net[1:18, :]
-  @test y.gross[:, 2] == y.net[:, 2]
-  @test value_at_risk(t, 0.9) == 106
-  @test tail_value_at_risk(t, 0.9) ≈ 129.5
-  @test required_capital(t, 90, 0.9) ≈ 39.5
-  @test required_capital(t, 90, 0.9; measure = :var) ≈ 16
-  @test tail_value_at_risk(y.net[:, 1], 0.9) ≈ 80
-  @test tail_value_at_risk(y.net[:, 2], 0.9) ≈ 67.5
-  @test allocate_tvar(y.net, 0.9) ≈ [74, 55.5]
-  @test sum(allocate_tvar(y.net, 0.9)) ≈ 129.5
-  @test allocated_capital(y.net, [50, 40], 0.9) ≈ [24, 15.5]
+@testset "the twenty years give the hand-computed VaR, TVaR, capital and allocation at 90%" begin
+  @test twenty_years.classes == ["property", "liability"]
+  @test size(twenty_years.net) == (20, 2)
+  @test sum(twenty_years.net, dims = 1) ≈ [919 691]
+  @test twenty_years.gross[19, 1] == 98
+  @test twenty_years.gross[20, 1] == 130
+  @test twenty_years.gross[1:18, :] == twenty_years.net[1:18, :]
+  @test twenty_years.gross[:, 2] == twenty_years.net[:, 2]
+  @test value_at_risk(twenty_net_totals, 0.9) == 106
+  @test tail_value_at_risk(twenty_net_totals, 0.9) ≈ 129.5
+  @test required_capital(twenty_net_totals, 90, 0.9) ≈ 39.5
+  @test required_capital(twenty_net_totals, 90, 0.9; measure = :var) ≈ 16
+  @test tail_value_at_risk(twenty_years.net[:, 1], 0.9) ≈ 80
+  @test tail_value_at_risk(twenty_years.net[:, 2], 0.9) ≈ 67.5
+  @test allocate_tvar(twenty_years.net, 0.9) ≈ [74, 55.5]
+  @test sum(allocate_tvar(twenty_years.net, 0.9)) ≈ 129.5
+  @test allocated_capital(twenty_years.net, [50, 40], 0.9) ≈ [24, 15.5]
 end
 
-@testset "Gross TVaR" begin
-  @test tail_value_at_risk(vec(sum(y.gross, dims = 2)), 0.9) ≈ 149.5
+@testset "the twenty years' gross TVaR at 90% is 149.5" begin
+  @test tail_value_at_risk(vec(sum(twenty_years.gross, dims = 2)), 0.9) ≈ 149.5
 end
 
-@testset "Small cases" begin
+@testset "tail_value_at_risk, allocate_tvar, value_at_risk of small samples match hand values; p 0, 1 refused" begin
   @test tail_value_at_risk([1, 2, 3, 4], 0.625) ≈ (4 + 0.5 * 3) / 1.5
   @test allocate_tvar([10.0 0.0; 0.0 10.0; 1.0 1.0; 0.0 0.0], 0.75) ≈ [5, 5]
   @test allocate_tvar([4 1; 1 2; 2 0; 0 0.5], 0.625) ≈ [(4 + 0.5) / 1.5, (1 + 1) / 1.5]
   @test value_at_risk(collect(1.0:10.0), 0.7) == 7
   for p in (0, 1, 1 - 1e-12)
-    @test_throws ArgumentError tail_value_at_risk(t, p)
+    @test_throws ArgumentError tail_value_at_risk(twenty_net_totals, p)
   end
 end
 
-@testset "read_years other classes" begin
+@testset "read_years takes class names from header pairs and refuses unpaired gross and net columns" begin
   mktempdir() do d
     f = joinpath(d, "x.csv")
     write(f, "year,a_gross,a_net,b_gross,b_net,c_gross,c_net\n1,5,4,3,3,9,8\n2,6,5,2,2,7,7\n")
@@ -49,13 +49,13 @@ end
   end
 end
 
-@testset "LogNormal" begin
+@testset "value_at_risk of a million LogNormal draws is within 1% of the 99% quantile" begin
   d = LogNormal(0.0, 0.5)
   x = rand(Xoshiro(1), d, 1_000_000)
   @test isapprox(value_at_risk(x, 0.99), quantile(d, 0.99); rtol = 1e-2)
 end
 
-@testset "Reinsurance layer" begin
+@testset "Layer(retention, limit) recovers the loss above retention up to limit as Float64; negatives refused" begin
   @test fieldnames(Layer) == (:retention, :limit)
   l = Layer(30, 40)
   @test [recovery(l, x) for x in (0, 30, 58, 70, 82)] == [0, 0, 28, 40, 40]
@@ -68,16 +68,16 @@ end
   @test_throws ArgumentError Layer(30, -1)
 end
 
-@testset "Twenty years without the cover" begin
+@testset "gross less net is the layer's recovery on the catastrophes; TVaR, capital, margins match table" begin
   l = Layer(30, 40)
-  g = vec(sum(y.gross, dims = 2))
-  n = vec(sum(y.net, dims = 2))
+  g = vec(sum(twenty_years.gross, dims = 2))
+  n = vec(sum(twenty_years.net, dims = 2))
   # Section 6.3: catastrophe losses of 58 and 82 in years 19 and 20
-  @test y.gross[19, 1] - y.net[19, 1] == recovery(l, 58)
-  @test y.gross[20, 1] - y.net[20, 1] == recovery(l, 82)
+  @test twenty_years.gross[19, 1] - twenty_years.net[19, 1] == recovery(l, 58)
+  @test twenty_years.gross[20, 1] - twenty_years.net[20, 1] == recovery(l, 82)
   @test g[19] - n[19] == recovery(l, 58)
   @test g[20] - n[20] == recovery(l, 82)
-  @test y.gross[1:18, 1] == y.net[1:18, 1]
+  @test twenty_years.gross[1:18, 1] == twenty_years.net[1:18, 1]
   # Section 4.2 table: without the cover, and with it
   @test g[18] == 138 && g[19] == 134 && g[20] == 161
   @test n[18] == 138 && n[19] == 106 && n[20] == 121
@@ -91,7 +91,7 @@ end
   @test sum(g .- n) / 20 ≈ 3.4
 end
 
-@testset "Link scores" begin
+@testset "link_scores match set correlation and order, repeat by seed; bad links refused; joint tails as table" begin
   cor2(s) = cor(s[:, 1], s[:, 2])   # of the two columns
   s = link_scores(Independent(), 200_000; seed = 1)
   @test s isa Matrix{Float64} && size(s) == (200_000, 2)
@@ -124,7 +124,7 @@ end
   @test abs(joint(TLink(0.5, 5)) - 0.0026) < 0.0003        # about 1 in 385
 end
 
-@testset "Chi-square draws" begin
+@testset "rand_chisq sample mean and variance are within tolerance of df and 2df for df 5, 2.5 and 0.6" begin
   r = CapitalModel.seeded_rng(11)
   for df in (5.0, 2.5, 0.6)
     x = [CapitalModel.rand_chisq(r, df) for _ in 1:200_000]
@@ -135,7 +135,7 @@ end
 end
 
 
-@testset "link_years on small tables" begin
+@testset "link_years orders class two by score rank, keeps net with gross, refuses other than two classes" begin
   a = Years(["a", "b"], [1.0 10; 2 20; 3 30; 4 40], [1.0 9; 2 18; 3 27; 4 36])
   z = link_years(a, Comonotone(); seed = 1)
   @test z.classes == a.classes
@@ -157,41 +157,41 @@ end
   @test_throws ArgumentError link_years(Years(["a", "b", "c"], ones(3, 3), ones(3, 3)), Independent(); seed = 1)
 end
 
-@testset "link_years on the twenty years" begin
+@testset "link_years gives table capital for comonotone and countermonotone, repeats by seed, keeps class 1" begin
   K(z) = required_capital(vec(sum(z.net, dims = 2)), 90, 0.9)
-  v = copy(y.net)
+  v = copy(twenty_years.net)
   # Section 7.1 table
-  z = link_years(y, Comonotone(); seed = 1)
+  z = link_years(twenty_years, Comonotone(); seed = 1)
   @test tail_value_at_risk(vec(sum(z.net, dims = 2)), 0.9) ≈ 147.5
   @test K(z) ≈ 57.5
   @test allocated_capital(z.net, [50, 40], 0.9) ≈ [30, 27.5]
   @test sortperm(z.gross[:, 2]) == sortperm(z.gross[:, 1])
-  z = link_years(y, Countermonotone(); seed = 1)
+  z = link_years(twenty_years, Countermonotone(); seed = 1)
   @test K(z) ≈ 20.0
   @test maximum(vec(sum(z.net, dims = 2))) == 110
   @test allocated_capital(z.net, [50, 40], 0.9) ≈ [10, 10]
   @test sortperm(z.gross[:, 2]) == reverse(sortperm(z.gross[:, 1]))
   for l in (Independent(), GaussianLink(0.5), TLink(0.5, 5), Comonotone(), Countermonotone())
-    z = link_years(y, l; seed = 2)
-    @test z.gross[:, 1] == y.gross[:, 1] && z.net[:, 1] == y.net[:, 1]
-    @test sort(z.net[:, 2]) == sort(y.net[:, 2])
-    @test sort(z.gross[:, 2]) == sort(y.gross[:, 2])
+    z = link_years(twenty_years, l; seed = 2)
+    @test z.gross[:, 1] == twenty_years.gross[:, 1] && z.net[:, 1] == twenty_years.net[:, 1]
+    @test sort(z.net[:, 2]) == sort(twenty_years.net[:, 2])
+    @test sort(z.gross[:, 2]) == sort(twenty_years.gross[:, 2])
   end
-  p = link_years(y, GaussianLink(0.5); seed = 3)
-  q = link_years(y, GaussianLink(0.5); seed = 3)
+  p = link_years(twenty_years, GaussianLink(0.5); seed = 3)
+  q = link_years(twenty_years, GaussianLink(0.5); seed = 3)
   @test p.gross == q.gross && p.net == q.net
-  @test link_years(y, Independent(); seed = 1).net != link_years(y, Independent(); seed = 2).net
-  @test y.net == v   # the input is not changed
+  @test link_years(twenty_years, Independent(); seed = 1).net != link_years(twenty_years, Independent(); seed = 2).net
+  @test twenty_years.net == v   # the input is not changed
   # Swap only the liability losses of years 18 and 20
-  s = copy(y.net)
+  s = copy(twenty_years.net)
   s[18, 2], s[20, 2] = s[20, 2], s[18, 2]
   @test required_capital(vec(sum(s, dims = 2)), 90, 0.9) ≈ 48
   # Average over many independent shuffles: TVaR 124.0, capital 34.0
-  m = sum(K(link_years(y, Independent(); seed = i)) for i in 1:20000) / 20000
+  m = sum(K(link_years(twenty_years, Independent(); seed = i)) for i in 1:20000) / 20000
   @test abs(m - 34.0) < 0.3
 end
 
-@testset "Assumptions" begin
+@testset "data_assumptions has 42 invented entries and set values; loss ratios as planned; negative rho loads" begin
   a = data_assumptions()
   @test a isa Assumptions
   @test length(a.entries) == 42
@@ -206,7 +206,7 @@ end
   @test load_assumptions(changed(set("link.rho", -0.25)))["link.rho"] == -0.25
 end
 
-@testset "simulate_losses" begin
+@testset "simulate_losses has right signs, means near targets and split-free draws; bad years, ntasks refused" begin
   a = data_assumptions()
   s = simulate_losses(a; years = 20_000, seed = 1)
   @test s isa Losses
@@ -246,7 +246,7 @@ end
   end
 end
 
-@testset "run_model" begin
+@testset "run_model: net not above gross, recovery within limit, default link, split-free, net premiums set" begin
   a = data_assumptions()
   x = run_model(a; years = 3000, seed = 3, link = Independent(), without = ["inflation", "reserve", "market", "default", "operational"])
   @test x isa Years
@@ -275,7 +275,7 @@ end
   @test CapitalModel.net_premiums(a; cover = false) ≈ [55.4, 40]
 end
 
-@testset "write_years and the run summary" begin
+@testset "write_years then read_years gives back the same years under the documented header" begin
   a = data_assumptions()
   y = run_model(a; years = 500, seed = 1, without = ["reserve", "market", "default", "operational"])
   p = tempname()
@@ -283,6 +283,11 @@ end
   r = read_years(p)
   @test r.classes == y.classes && r.gross == y.gross && r.net == y.net
   @test first(eachline(p)) == "year,property_gross,property_net,liability_gross,liability_net"
+end
+
+@testset "capital_summary lists its figures in order, and the allocations add up to the capital" begin
+  a = data_assumptions()
+  y = run_model(a; years = 500, seed = 1, without = ["reserve", "market", "default", "operational"])
   c = CapitalModel.capital_summary(a, y)
   @test first.(c) == ["premium_net", "var995", "tvar995", "required_capital_var995",
                       "required_capital_tvar995", "allocated_tvar995_property",
@@ -297,6 +302,10 @@ end
   @test v["allocated_var995_property"] + v["allocated_var995_liability"] ≈ v["required_capital_var995"]
   @test v["required_capital_tvar995"] ≈ v["tvar995"] - 90
   @test CapitalModel.capital_summary(a, y; cover = false)[1].second ≈ 95.4
+end
+
+@testset "link_spec and parse_link round-trip every link, and malformed specs are refused" begin
+  a = data_assumptions()
   for l in (Independent(), Comonotone(), Countermonotone(), GaussianLink(0.25), TLink(0.3, 6))
     @test CapitalModel.parse_link(CapitalModel.link_spec(l)) == l
   end
@@ -305,6 +314,9 @@ end
   for bad in ("", "gauss:0.2", "gaussian", "gaussian:x", "t:0.3", "gaussian:1.5", "independent:1")
     @test_throws ArgumentError CapitalModel.parse_link(bad)
   end
+end
+
+@testset "fixed rounds to the given digits, half away from zero, with no negative zero" begin
   @test CapitalModel.fixed(24, 1) == "24.0"
   @test CapitalModel.fixed(95.4, 3) == "95.400"
   @test CapitalModel.fixed(-0.0004, 3) == "0.000"
@@ -333,7 +345,7 @@ end
   @test_throws ArgumentError seed_range(1, [1.0, 2.0]; level = 1)
 end
 
-@testset "simulation_range" begin
+@testset "simulation_range equals seed_range over runs from consecutive seeds and repeats; one batch refused" begin
   a = data_assumptions()
   r = simulation_range(a; years = 2000, seed = 4, link = Comonotone(), cover = false, batches = 3)
   ts = [vec(sum(run_model(a; years = 2000, seed = s, link = Comonotone(), cover = false).net, dims = 2))
@@ -355,21 +367,21 @@ end
   @test var_band(5, 0.995) == 5:5
   @test_throws ArgumentError var_band(10, 1)
   @test_throws ArgumentError var_band(0, 0.5)
-  @test allocate_var(y.net, 0.9; ranks = 17:19) ≈ [106 * 207 / 329, 106 * 122 / 329]
-  @test allocate_var(y.net, 0.9) ≈ [106 * 316 / 558, 106 * 242 / 558]
-  @test sum(allocate_var(y.net, 0.9)) ≈ 106
+  @test allocate_var(twenty_years.net, 0.9; ranks = 17:19) ≈ [106 * 207 / 329, 106 * 122 / 329]
+  @test allocate_var(twenty_years.net, 0.9) ≈ [106 * 316 / 558, 106 * 242 / 558]
+  @test sum(allocate_var(twenty_years.net, 0.9)) ≈ 106
   m = [1.0 0; 4 0; 0 4; 10 0]
   for x in (m, m[[1, 3, 2, 4], :]), r in (2:2, 3:3)
     @test allocate_var(x, 0.5; ranks = r) ≈ [2, 2]
   end
-  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 0:3)
-  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 19:21)
-  @test_throws ArgumentError allocate_var(y.net, 0.9; ranks = 5:4)
+  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 0:3)
+  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 19:21)
+  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 5:4)
   @test_throws ArgumentError allocate_var(zeros(4, 2), 0.5)
-  k = allocated_var_capital(y.net, [50.0, 40.0], 0.9)
+  k = allocated_var_capital(twenty_years.net, [50.0, 40.0], 0.9)
   @test k ≈ [106 * 316 / 558 - 50, 106 * 242 / 558 - 40]
-  @test sum(k) ≈ required_capital(t, 90, 0.9; measure = :var)
-  @test_throws ArgumentError allocated_var_capital(y.net, [50.0], 0.9)
+  @test sum(k) ≈ required_capital(twenty_net_totals, 90, 0.9; measure = :var)
+  @test_throws ArgumentError allocated_var_capital(twenty_years.net, [50.0], 0.9)
 end
 
 # Link first, then inflate: in runs of `n` years from `seed`, for each (link,
@@ -393,7 +405,7 @@ function inflated_as_patterned(a, n, seed, cases)
   end
 end
 
-@testset "shared inflation" begin
+@testset "inflation_factors: mean near 1, sd near 0.04, split-free; inflate after link; bad input refused" begin
   a = data_assumptions()
   @test a["economy.inflation.cv"] == 0.04
   f = inflation_factors(a; years = 20_000, seed = 1)
@@ -435,7 +447,7 @@ end
   @test r != simulation_range(a; years = 1000, seed = 4, batches = 3)
 end
 
-@testset "inflation carry-over on new business" begin
+@testset "carry-over inflates new business over each payment pattern; with none the year's own factor applies" begin
   a = data_assumptions()
   @test a["economy.inflation.carry_over"] == 0.5
   r = load_reserves(a)
@@ -465,7 +477,7 @@ tri(r) = [j <= length(r[i]) ? Float64(r[i][j]) : NaN for i in eachindex(r), j in
 # The published triangles live in test/fixtures; a missing file fails the tests.
 fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
 
-@testset "chain ladder on published triangles" begin
+@testset "chain_ladder and error formulas match published and hand triangles; tail; bad triangles refused" begin
   # Merz and Wuthrich (2008), Tables 2 to 4
   t = fixture("merz_wuthrich_2008")
   @test size(t.paid) == (9, 9) && t.tail == 1.0
@@ -523,7 +535,7 @@ fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
   end
 end
 
-@testset "our reserving triangles" begin
+@testset "load_reserves gives both triangles; reserves and errors near set figures; restate needs all rates" begin
   a = data_assumptions()
   @test a["reserve.liability.tail_factor"] == 1.01
   r = load_reserves(a)
@@ -531,6 +543,10 @@ end
   @test r.property isa Triangle && r.liability isa Triangle
   @test r.property.tail == 1.0 && r.liability.tail == 1.01
   @test size(r.property.paid) == (6, 6) && size(r.liability.paid) == (10, 10)
+  # Restated reserves, one-year (Merz-Wuthrich) and ultimate (Mack) standard
+  # errors of the two triangles: the figures README.md gives under "Reserve
+  # risk". They change only with a deliberate change to the model or to the
+  # data files; update README.md with them.
   for (t, res, one, ult) in ((r.property, 30.000, 3.000, 3.395), (r.liability, 69.995, 9.512, 14.578))
     @test near([sum(chain_ladder(t).reserves), merz_wuthrich_errors(t).total, mack_errors(t).total],
                [res, one, ult], 0.002)
@@ -592,7 +608,7 @@ end
   @test_throws ArgumentError simulate_reserve(s; years = 10, seed = 1, name = "x")
 end
 
-@testset "any set of columns" begin
+@testset "capital_summary splits capital over any columns, finds premiums by name, refuses duplicate columns" begin
   a = data_assumptions()
   # 200 years whose total net loss is the year's number, split 0.5, 0.2, 0.3:
   # the VaR is 199 (spread over ranks 198 to 200) and the TVaR 200
@@ -633,74 +649,90 @@ end
   P = CapitalModel.expected_payments(r.property)
   L = CapitalModel.expected_payments(r.liability)
   R = [sum(chain_ladder(r.property).reserves), sum(chain_ladder(r.liability).reserves)]
-  # The yield equals expected inflation, so the value is the sum of the payments
-  @test value_payments(a, P) ≈ sum(P) && value_payments(a, L) ≈ sum(L)
-  @test value_payments(a, Float64[]) == 0
-  # Year t's payment is multiplied by (1 + s)(1 + s/2)(1 + s/4)... to t terms
-  @test value_payments(a, [1.0, 1.0]; surprise = 0.04) ≈ 1.04 + 1.04 * 1.02
-  @test value_payments(a, [0.0, 0.0, 1.0]; surprise = -0.04) ≈ 0.96 * 0.98 * 0.99
   z = with(a, "economy.inflation.carry_over" => 0.0)
-  @test value_payments(z, [1.0, 2.0, 3.0]; surprise = 0.04) ≈ 6 * 1.04
-  add(b, p) = value_payments(b, p; surprise = 0.04) - value_payments(b, p)
-  @test round.([add(z, P), add(z, L), add(a, P), add(a, L)]; digits = 2) == [1.20, 2.80, 1.43, 4.27]
-  # Discounted from mid-year: a yield above expected inflation lowers the value
-  y5 = with(a, "economy.yield" => 0.05)
-  @test value_payments(y5, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
-  @test value_payments(y5, L) < sum(L) - 1
-  @test_throws ArgumentError value_payments(a, P; surprise = -1)
-  # Two more columns, after the classes; no cover on old claims
   n = 4000
   on = run_model(a; years = n, seed = 2)
-  @test on.classes[1:4] == ["property", "liability", "reserve_property", "reserve_liability"]
-  @test on.gross[:, 3:4] == on.net[:, 3:4]
-  # Switched off, the other columns are exactly as before; and a risk switched off has no column
-  off = run_model(a; years = n, seed = 2, without = ["reserve"])
-  @test !any(startswith("reserve"), off.classes) && !("market_reserves" in off.classes)
-  @test off.classes == filter(c -> !startswith(c, "reserve") && c != "market_reserves", on.classes)
-  for (j, c) in enumerate(off.classes)
-    k = findfirst(==(c), on.classes)
-    @test on.gross[:, k] == off.gross[:, j] && on.net[:, k] == off.net[:, j]
-  end
-  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
-  # Without inflation, each column is the bootstrap's one-year loss, linked
   W = ["inflation"]
-  base = run_model(a; years = n, seed = 2, without = W)
-  y0 = run_model(with(a, "link.reserve_property.rho" => 0.0, "link.reserve_liability.rho" => 0.0);
-                 years = n, seed = 2, without = W, link = Comonotone())
-  y1 = run_model(with(a, "link.reserve_property.rho" => 1.0, "link.reserve_liability.rho" => 1.0);
-                 years = n, seed = 2, without = W)
-  for (j, name, t) in ((3, "property", r.property), (4, "liability", r.liability))
-    x = base.net[:, j]
-    sim = vec(sum(simulate_reserve(t; years = n, seed = 2, name = name); dims = 2)) .- R[j - 2]
-    @test isapprox(sort(x), sort(sim); atol = 1e-9)
-    s = merz_wuthrich_errors(t).total
-    @test abs(sd(x) / s - 1) < 0.06 && abs(m(x)) < 0.1 * s
-    # The link moves whole rows: the same values at any link
-    @test sort(y0.net[:, j]) == sort(x) && sort(y1.net[:, j]) == sort(x)
-    # A rank link of 0.5 with the class's own gross loss, of 1 the same ranks, of 0 none
-    @test abs(cor(rk(x), rk(base.gross[:, j - 2])) - 0.483) < 0.06
-    @test rk(y1.net[:, j]) == rk(y1.gross[:, j - 2])
-    @test all(k -> abs(cor(rk(y0.net[:, j]), rk(y0.gross[:, k]))) < 0.06, 1:2)
+  @testset "value_payments values the payments at the yield and carries a surprise over them" begin
+    # The yield equals expected inflation, so the value is the sum of the payments
+    @test value_payments(a, P) ≈ sum(P) && value_payments(a, L) ≈ sum(L)
+    @test value_payments(a, Float64[]) == 0
+    # Year t's payment is multiplied by (1 + s)(1 + s/2)(1 + s/4)... to t terms
+    @test value_payments(a, [1.0, 1.0]; surprise = 0.04) ≈ 1.04 + 1.04 * 1.02
+    @test value_payments(a, [0.0, 0.0, 1.0]; surprise = -0.04) ≈ 0.96 * 0.98 * 0.99
+    @test value_payments(z, [1.0, 2.0, 3.0]; surprise = 0.04) ≈ 6 * 1.04
+    add(b, p) = value_payments(b, p; surprise = 0.04) - value_payments(b, p)
+    @test round.([add(z, P), add(z, L), add(a, P), add(a, L)]; digits = 2) == [1.20, 2.80, 1.43, 4.27]
+    # Discounted from mid-year: a yield above expected inflation lowers the value
+    y5 = with(a, "economy.yield" => 0.05)
+    @test value_payments(y5, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
+    @test value_payments(y5, L) < sum(L) - 1
+    @test_throws ArgumentError value_payments(a, P; surprise = -1)
   end
-  @test abs(cor(rk(y0.net[:, 3]), rk(y0.net[:, 4]))) < 0.06
-  # Link, then inflate, then value: with no carry-over the surprise scales the whole value
-  f = inflation_factors(a; years = n, seed = 2)
-  z0 = run_model(z; years = n, seed = 2)
-  z1 = run_model(z; years = n, seed = 2, without = W)
-  for j in 3:4
-    @test isapprox(z0.net[:, j] .+ R[j - 2], f .* (z1.net[:, j] .+ R[j - 2]); atol = 1e-9)
-    # The carry-over adds to a positive surprise and takes from a negative one
-    @test m((on.net[:, j] .- z0.net[:, j]) .* (f .- 1) .>= 0) > 0.98
+  @testset "two reserve columns follow the classes, gross equal to net" begin
+    # Two more columns, after the classes; no cover on old claims
+    @test on.classes[1:4] == ["property", "liability", "reserve_property", "reserve_liability"]
+    @test on.gross[:, 3:4] == on.net[:, 3:4]
   end
-  # The reserve columns take no premium, and every column's share adds up
-  v = Dict(CapitalModel.capital_summary(a, on))
-  @test v["premium_net"] ≈ 90
-  for k in ("tvar995", "var995")
-    @test sum(v["allocated_$(k)_" * c] for c in on.classes) ≈ v["required_capital_" * k]
+  @testset "switched off, reserve risk has no column and the others are unchanged" begin
+    # Switched off, the other columns are exactly as before; and a risk switched off has no column
+    off = run_model(a; years = n, seed = 2, without = ["reserve"])
+    @test !any(startswith("reserve"), off.classes) && !("market_reserves" in off.classes)
+    @test off.classes == filter(c -> !startswith(c, "reserve") && c != "market_reserves", on.classes)
+    for (j, c) in enumerate(off.classes)
+      k = findfirst(==(c), on.classes)
+      @test on.gross[:, k] == off.gross[:, j] && on.net[:, k] == off.net[:, j]
+    end
   end
-  # The names that without takes
-  @test CapitalModel.check_without(["inflation", "reserve"]) === nothing
-  @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["reserves"])
+  @testset "the run is the same in one task or seven" begin
+    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  end
+  @testset "without inflation each reserve column is the bootstrap's one-year loss, linked by rank" begin
+    # Without inflation, each column is the bootstrap's one-year loss, linked
+    base = run_model(a; years = n, seed = 2, without = W)
+    y0 = run_model(with(a, "link.reserve_property.rho" => 0.0, "link.reserve_liability.rho" => 0.0);
+                   years = n, seed = 2, without = W, link = Comonotone())
+    y1 = run_model(with(a, "link.reserve_property.rho" => 1.0, "link.reserve_liability.rho" => 1.0);
+                   years = n, seed = 2, without = W)
+    for (j, name, t) in ((3, "property", r.property), (4, "liability", r.liability))
+      x = base.net[:, j]
+      sim = vec(sum(simulate_reserve(t; years = n, seed = 2, name = name); dims = 2)) .- R[j - 2]
+      @test isapprox(sort(x), sort(sim); atol = 1e-9)
+      s = merz_wuthrich_errors(t).total
+      @test abs(sd(x) / s - 1) < 0.06 && abs(m(x)) < 0.1 * s
+      # The link moves whole rows: the same values at any link
+      @test sort(y0.net[:, j]) == sort(x) && sort(y1.net[:, j]) == sort(x)
+      # A rank link of 0.5 with the class's own gross loss, of 1 the same ranks, of 0 none
+      @test abs(cor(rk(x), rk(base.gross[:, j - 2])) - 0.483) < 0.06
+      @test rk(y1.net[:, j]) == rk(y1.gross[:, j - 2])
+      @test all(k -> abs(cor(rk(y0.net[:, j]), rk(y0.gross[:, k]))) < 0.06, 1:2)
+    end
+    @test abs(cor(rk(y0.net[:, 3]), rk(y0.net[:, 4]))) < 0.06
+  end
+  @testset "linked, then inflated: the surprise scales the value and the carry-over follows its sign" begin
+    # Link, then inflate, then value: with no carry-over the surprise scales the whole value
+    f = inflation_factors(a; years = n, seed = 2)
+    z0 = run_model(z; years = n, seed = 2)
+    z1 = run_model(z; years = n, seed = 2, without = W)
+    for j in 3:4
+      @test isapprox(z0.net[:, j] .+ R[j - 2], f .* (z1.net[:, j] .+ R[j - 2]); atol = 1e-9)
+      # The carry-over adds to a positive surprise and takes from a negative one
+      @test m((on.net[:, j] .- z0.net[:, j]) .* (f .- 1) .>= 0) > 0.98
+    end
+  end
+  @testset "the reserve columns take no premium and every column's share adds up" begin
+    # The reserve columns take no premium, and every column's share adds up
+    v = Dict(CapitalModel.capital_summary(a, on))
+    @test v["premium_net"] ≈ 90
+    for k in ("tvar995", "var995")
+      @test sum(v["allocated_$(k)_" * c] for c in on.classes) ≈ v["required_capital_" * k]
+    end
+  end
+  @testset "without takes reserve and refuses an unknown risk" begin
+    # The names that without takes
+    @test CapitalModel.check_without(["inflation", "reserve"]) === nothing
+    @test_throws ArgumentError run_model(a; years = 10, seed = 1, without = ["reserves"])
+  end
 end
 
 @testset "market risk" begin
@@ -710,61 +742,77 @@ end
   r = load_reserves(a)
   P = CapitalModel.expected_payments(r.property)
   L = CapitalModel.expected_payments(r.liability)
-  # Assets less the two opening reserves are own funds
-  @test abs(a["market.assets"] - sum(P) - sum(L) - a["own_funds"]) < 0.01
-  # Yields up: next year's payment is unaffected, later ones are discounted
-  # at the old yield for a year and at the new one for t - 1.5 years
-  @test value_payments(a, [1.0]; yield_change = 2.0) ≈ 1
-  @test value_payments(a, [0.0, 1.0]; yield_change = 2.0) ≈ (1.03 / 1.05)^0.5
-  @test value_payments(a, [0.0, 0.0, 1.0]; yield_change = -1.0) ≈ (1.03 / 1.02)^1.5
-  @test value_payments(a, L; yield_change = 0.0) == value_payments(a, L)
-  @test value_payments(a, L; surprise = 0.04, yield_change = 0) == value_payments(a, L; surprise = 0.04)
-  @test_throws ArgumentError value_payments(a, L; yield_change = -103.0)
-  # Section 6.5: 4% surprise inflation lifts yields 2 points; the bonds lose 9.6
-  # and, on the expected payments, the reserves gain 0.17 and 2.04
-  dy = 0.5 * 4
-  @test CapitalModel.bond_loss(a, dy) ≈ 9.6
-  gain(p, s, d) = value_payments(a, p; surprise = s) - value_payments(a, p; surprise = s, yield_change = d)
-  @test round.([gain(P, 0.04, dy), gain(L, 0.04, dy)]; digits = 2) == [0.17, 2.04]
-  # Yields up 1 point and no inflation: the reserves gain 1.05 in all
-  @test round(gain(P, 0.0, 1.0) + gain(L, 0.0, 1.0); digits = 2) == 1.05
-  # Each year's yield change: half a point per 1% of surprise, plus its own noise
   n = 4000
   f = inflation_factors(a; years = n, seed = 2)
   q = with(a, "market.yield_sd" => 0.0)
-  @test CapitalModel.yield_changes(q, f; years = n, seed = 2) ≈ 50 .* (f .- 1)
-  @test all(==(0), CapitalModel.yield_changes(q, nothing; years = n, seed = 2))
-  u = CapitalModel.yield_changes(a, nothing; years = n, seed = 2)
-  @test abs(sd(u) / 0.5 - 1) < 0.05 && abs(m(u)) < 0.03
-  @test CapitalModel.yield_changes(a, f; years = n, seed = 2) ≈ 50 .* (f .- 1) .+ u
-  @test CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 1) ==
-        CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 7)
-  @test_throws ArgumentError CapitalModel.yield_changes(a, f; years = 10, seed = 2)
-  # Two more columns after the reserves; gross equals net
   on = run_model(a; years = n, seed = 2)
   j = findfirst(==("market_assets"), on.classes)
-  @test on.classes[j:(j + 1)] == ["market_assets", "market_reserves"]
-  @test on.gross[:, j:(j + 1)] == on.net[:, j:(j + 1)]
-  @test on.net[:, j] ≈ [CapitalModel.bond_loss(a, d) for d in CapitalModel.yield_changes(a, f; years = n, seed = 2)]
-  # The bonds lose when the reserves gain
-  @test cor(on.net[:, j], on.net[:, j + 1]) < -0.8
-  # With no noise and a surprise near 4%, the reserves gain about 2.2 in all
-  z = run_model(q; years = n, seed = 2)
-  @test abs(m(z.net[1.035 .<= f .<= 1.045, j + 1]) + 2.2) < 0.15
-  # Switched off, market has no column and the others are unchanged;
-  # without reserves there is no market_reserves
-  for (w, gone) in ((["market"], ["market_assets", "market_reserves"]),
-                    (["reserve"], ["reserve_property", "reserve_liability", "market_reserves"]))
-    off = run_model(a; years = n, seed = 2, without = w)
-    @test off.classes == filter(c -> !(c in gone), on.classes)
-    for (k, c) in enumerate(off.classes)
-      i = findfirst(==(c), on.classes)
-      @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+  @testset "assets less the opening reserves are the own funds" begin
+    # Assets less the two opening reserves are own funds
+    @test abs(a["market.assets"] - sum(P) - sum(L) - a["own_funds"]) < 0.01
+  end
+  @testset "a change of yield revalues later payments only" begin
+    # Yields up: next year's payment is unaffected, later ones are discounted
+    # at the old yield for a year and at the new one for t - 1.5 years
+    @test value_payments(a, [1.0]; yield_change = 2.0) ≈ 1
+    @test value_payments(a, [0.0, 1.0]; yield_change = 2.0) ≈ (1.03 / 1.05)^0.5
+    @test value_payments(a, [0.0, 0.0, 1.0]; yield_change = -1.0) ≈ (1.03 / 1.02)^1.5
+    @test value_payments(a, L; yield_change = 0.0) == value_payments(a, L)
+    @test value_payments(a, L; surprise = 0.04, yield_change = 0) == value_payments(a, L; surprise = 0.04)
+    @test_throws ArgumentError value_payments(a, L; yield_change = -103.0)
+  end
+  @testset "surprise inflation of 4% costs the bonds 9.6 and gives the reserves 0.17 and 2.04" begin
+    # Section 6.5: 4% surprise inflation lifts yields 2 points; the bonds lose 9.6
+    # and, on the expected payments, the reserves gain 0.17 and 2.04
+    dy = 0.5 * 4
+    @test CapitalModel.bond_loss(a, dy) ≈ 9.6
+    gain(p, s, d) = value_payments(a, p; surprise = s) - value_payments(a, p; surprise = s, yield_change = d)
+    @test round.([gain(P, 0.04, dy), gain(L, 0.04, dy)]; digits = 2) == [0.17, 2.04]
+    # Yields up 1 point and no inflation: the reserves gain 1.05 in all
+    @test round(gain(P, 0.0, 1.0) + gain(L, 0.0, 1.0); digits = 2) == 1.05
+  end
+  @testset "each year's yield change is half a point per 1% of surprise plus its own noise" begin
+    # Each year's yield change: half a point per 1% of surprise, plus its own noise
+    @test CapitalModel.yield_changes(q, f; years = n, seed = 2) ≈ 50 .* (f .- 1)
+    @test all(==(0), CapitalModel.yield_changes(q, nothing; years = n, seed = 2))
+    u = CapitalModel.yield_changes(a, nothing; years = n, seed = 2)
+    @test abs(sd(u) / 0.5 - 1) < 0.05 && abs(m(u)) < 0.03
+    @test CapitalModel.yield_changes(a, f; years = n, seed = 2) ≈ 50 .* (f .- 1) .+ u
+    @test CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 1) ==
+          CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 7)
+    @test_throws ArgumentError CapitalModel.yield_changes(a, f; years = 10, seed = 2)
+  end
+  @testset "two market columns follow the reserves, the assets column the bond loss" begin
+    # Two more columns after the reserves; gross equals net
+    @test on.classes[j:(j + 1)] == ["market_assets", "market_reserves"]
+    @test on.gross[:, j:(j + 1)] == on.net[:, j:(j + 1)]
+    @test on.net[:, j] ≈ [CapitalModel.bond_loss(a, d) for d in CapitalModel.yield_changes(a, f; years = n, seed = 2)]
+  end
+  @testset "the bonds lose when the reserves gain" begin
+    # The bonds lose when the reserves gain
+    @test cor(on.net[:, j], on.net[:, j + 1]) < -0.8
+    # With no noise and a surprise near 4%, the reserves gain about 2.2 in all
+    z = run_model(q; years = n, seed = 2)
+    @test abs(m(z.net[1.035 .<= f .<= 1.045, j + 1]) + 2.2) < 0.15
+  end
+  @testset "switched off, market risk has no column and the others are unchanged" begin
+    # Switched off, market has no column and the others are unchanged;
+    # without reserves there is no market_reserves
+    for (w, gone) in ((["market"], ["market_assets", "market_reserves"]),
+                      (["reserve"], ["reserve_property", "reserve_liability", "market_reserves"]))
+      off = run_model(a; years = n, seed = 2, without = w)
+      @test off.classes == filter(c -> !(c in gone), on.classes)
+      for (k, c) in enumerate(off.classes)
+        i = findfirst(==(c), on.classes)
+        @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+      end
     end
   end
-  p = run_model(a; years = 300, seed = 2, ntasks = 1)
-  @test p.net == run_model(a; years = 300, seed = 2, ntasks = 7).net
-  @test CapitalModel.check_without(["inflation", "reserve", "market"]) === nothing
+  @testset "the run is the same in one task or seven, and without takes market" begin
+    p = run_model(a; years = 300, seed = 2, ntasks = 1)
+    @test p.net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test CapitalModel.check_without(["inflation", "reserve", "market"]) === nothing
+  end
 end
 
 @testset "reinsurer default" begin
@@ -773,91 +821,112 @@ end
          a["credit.loss_given_default"]] == [0.01, 0.05, 0.5]
   fail(p, s) = with(a, "credit.default_probability" => p, "credit.default_probability_stressed" => s)
   dl(b, cat, rec) = CapitalModel.default_losses(b, cat, rec; seed = 1)
-  # Recoveries of 40 and 28 with a failure cost 20 and 14; without one, 0
-  @test dl(fail(1.0, 1.0), [82.0, 58.0, 20.0], [40.0, 28.0, 0.0]) == [20, 14, 0]
-  @test dl(fail(0.0, 0.0), [82.0, 58.0], [40.0, 28.0]) == [0, 0]
-  # The stressed probability applies at a catastrophe loss of 70, and not at 69
-  @test dl(fail(0.0, 1.0), [70.0, 69.0], [40.0, 39.0]) == [20, 0]
-  @test dl(fail(1.0, 0.0), [70.0, 69.0], [40.0, 39.0]) == [0, 19.5]
-  @test_throws ArgumentError dl(a, [70.0], [40.0, 1.0])
-  # Each year fails on its own draw, however the work is split
-  n = 20_000
-  cat = 100 .* rand(Xoshiro(3), n)
-  rec = recovery.(Layer(30, 40), cat)
-  x = CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 1)
-  @test x == CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 7)
-  h = CapitalModel.default_losses(fail(0.3, 0.3), cat, rec; seed = 4)[rec .> 0]
-  @test abs(m(h .> 0) - 0.3) < 0.03
-  # In the model: gross 0, net the lost half of the year's recovery
-  s = simulate_losses(a; years = 4000, seed = 2)
-  r = recovery.(Layer(30, 40), s.catastrophe[:, 1])
-  y = run_model(fail(1.0, 1.0); years = 4000, seed = 2)
-  j = findfirst(==("default"), y.classes)
-  @test j !== nothing && all(==(0), y.gross[:, j])
-  @test y.net[:, j] ≈ r ./ 2
-  # With --no-cover the column is zero
-  @test all(==(0), run_model(fail(1.0, 1.0); years = 4000, seed = 2, cover = false).net[:, j])
-  # Switched off: no column, and the others unchanged; not moved by the link or inflation
-  on = run_model(a; years = 4000, seed = 2)
-  off = run_model(a; years = 4000, seed = 2, without = ["default"])
-  @test off.classes == filter(!=("default"), on.classes)
-  for (k, c) in enumerate(off.classes)
-    i = findfirst(==(c), on.classes)
-    @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+  @testset "a failed reinsurer costs half the recovery, at the stressed probability from a catastrophe of 70" begin
+    # Recoveries of 40 and 28 with a failure cost 20 and 14; without one, 0
+    @test dl(fail(1.0, 1.0), [82.0, 58.0, 20.0], [40.0, 28.0, 0.0]) == [20, 14, 0]
+    @test dl(fail(0.0, 0.0), [82.0, 58.0], [40.0, 28.0]) == [0, 0]
+    # The stressed probability applies at a catastrophe loss of 70, and not at 69
+    @test dl(fail(0.0, 1.0), [70.0, 69.0], [40.0, 39.0]) == [20, 0]
+    @test dl(fail(1.0, 0.0), [70.0, 69.0], [40.0, 39.0]) == [0, 19.5]
+    @test_throws ArgumentError dl(a, [70.0], [40.0, 1.0])
   end
-  col(z) = z.net[:, findfirst(==("default"), z.classes)]
-  for w in (["inflation"], ["inflation", "reserve", "market"])
-    @test col(run_model(a; years = 4000, seed = 2, without = w)) == col(on)
+  @testset "each year fails on its own draw, however the work is split" begin
+    # Each year fails on its own draw, however the work is split
+    n = 20_000
+    cat = 100 .* rand(Xoshiro(3), n)
+    rec = recovery.(Layer(30, 40), cat)
+    x = CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 1)
+    @test x == CapitalModel.default_losses(a, cat, rec; seed = 4, ntasks = 7)
+    h = CapitalModel.default_losses(fail(0.3, 0.3), cat, rec; seed = 4)[rec .> 0]
+    @test abs(m(h .> 0) - 0.3) < 0.03
   end
-  @test col(run_model(a; years = 4000, seed = 2, link = Comonotone())) == col(on)
-  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  @testset "in the model the column is gross 0 and net the lost half of the recovery, 0 without the cover" begin
+    # In the model: gross 0, net the lost half of the year's recovery
+    s = simulate_losses(a; years = 4000, seed = 2)
+    r = recovery.(Layer(30, 40), s.catastrophe[:, 1])
+    y = run_model(fail(1.0, 1.0); years = 4000, seed = 2)
+    j = findfirst(==("default"), y.classes)
+    @test j !== nothing && all(==(0), y.gross[:, j])
+    @test y.net[:, j] ≈ r ./ 2
+    # With --no-cover the column is zero
+    @test all(==(0), run_model(fail(1.0, 1.0); years = 4000, seed = 2, cover = false).net[:, j])
+  end
+  @testset "switched off, default has no column; the link, inflation and the task split do not move it" begin
+    # Switched off: no column, and the others unchanged; not moved by the link or inflation
+    on = run_model(a; years = 4000, seed = 2)
+    off = run_model(a; years = 4000, seed = 2, without = ["default"])
+    @test off.classes == filter(!=("default"), on.classes)
+    for (k, c) in enumerate(off.classes)
+      i = findfirst(==(c), on.classes)
+      @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
+    end
+    col(z) = z.net[:, findfirst(==("default"), z.classes)]
+    for w in (["inflation"], ["inflation", "reserve", "market"])
+      @test col(run_model(a; years = 4000, seed = 2, without = w)) == col(on)
+    end
+    @test col(run_model(a; years = 4000, seed = 2, link = Comonotone())) == col(on)
+    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  end
 end
 
 @testset "operational risk" begin
   a = data_assumptions()
   @test [a["operational.frequency"], a["operational.typical_cost"], a["operational.severe_cost"],
          a["operational.catastrophe_multiplier"]] == [0.1, 3, 15, 2]
-  # Half of all failures cost less than 3, and one in twenty more than 15
-  d = CapitalModel.operational_cost(a)
-  @test quantile(d, 0.5) ≈ 3 && quantile(d, 0.95) ≈ 15
-  @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.severe_cost" => 3))
-  @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.typical_cost" => 0))
-  # With the multiplier at 1: about 15.5 at 1 in 200 (section 6.7)
   one = "operational.catastrophe_multiplier" => 1.0
-  x = CapitalModel.operational_losses(with(a, one), zeros(400_000); seed = 3)
-  @test abs(value_at_risk(x, 0.995) - 15.46) < 0.8
-  # The mean: frequency times the mean cost, exp(sigma^2 / 2) times the typical cost
-  sigma = log(a["operational.severe_cost"] / a["operational.typical_cost"]) / 1.645
-  @test abs(m(x) / (a["operational.frequency"] * a["operational.typical_cost"] * exp(sigma^2 / 2)) - 1) < 0.03
-  @test minimum(x) == 0 && abs(m(x .> 0) - (1 - exp(-0.1))) < 0.003
-  # Twice as many failures in a year with a catastrophe loss
-  n = 200_000
-  cat = repeat([0.0, 5.0], n ÷ 2)
-  y = CapitalModel.operational_losses(a, cat; seed = 3)
-  @test abs(m(y[cat .> 0] .> 0) - (1 - exp(-0.2))) < 0.005
-  @test abs(m(y[cat .== 0] .> 0) - (1 - exp(-0.1))) < 0.004
-  @test CapitalModel.operational_losses(with(a, one), cat; seed = 3) != y
-  @test CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 1) ==
-        CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 7)
-  # In the model: the last column, gross equal to net, never below 0
   on = run_model(a; years = 4000, seed = 2)
-  j = findfirst(==("operational"), on.classes)
-  @test on.classes == ["property", "liability", "reserve_property", "reserve_liability",
-                       "market_assets", "market_reserves", "default", "operational"]
-  @test on.gross[:, j] == on.net[:, j] && minimum(on.net[:, j]) == 0
-  s = simulate_losses(a; years = 4000, seed = 2)
-  @test on.net[:, j] == CapitalModel.operational_losses(a, s.catastrophe[:, 1]; seed = 2)
-  # Switched off: no column, and the others unchanged
-  off = run_model(a; years = 4000, seed = 2, without = ["operational"])
-  @test off.classes == on.classes[1:(end - 1)]
-  @test on.gross[:, 1:(end - 1)] == off.gross && on.net[:, 1:(end - 1)] == off.net
-  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
-  @test CapitalModel.check_without(CapitalModel.RISKS) === nothing
+  @testset "the cost of a failure is lognormal with median 3 and 95th percentile 15" begin
+    # Half of all failures cost less than 3, and one in twenty more than 15
+    d = CapitalModel.operational_cost(a)
+    @test quantile(d, 0.5) ≈ 3 && quantile(d, 0.95) ≈ 15
+    @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.severe_cost" => 3))
+    @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.typical_cost" => 0))
+  end
+  @testset "with the multiplier at 1 the VaR is about 15.5 and the mean as the formula" begin
+    # With the multiplier at 1: about 15.5 at 1 in 200 (section 6.7)
+    x = CapitalModel.operational_losses(with(a, one), zeros(400_000); seed = 3)
+    @test abs(value_at_risk(x, 0.995) - 15.46) < 0.8
+    # The mean: frequency times the mean cost, exp(sigma^2 / 2) times the typical cost
+    sigma = log(a["operational.severe_cost"] / a["operational.typical_cost"]) / 1.645
+    @test abs(m(x) / (a["operational.frequency"] * a["operational.typical_cost"] * exp(sigma^2 / 2)) - 1) < 0.03
+    @test minimum(x) == 0 && abs(m(x .> 0) - (1 - exp(-0.1))) < 0.003
+  end
+  @testset "a year with a catastrophe has twice the failures, however the work is split" begin
+    # Twice as many failures in a year with a catastrophe loss
+    n = 200_000
+    cat = repeat([0.0, 5.0], n ÷ 2)
+    y = CapitalModel.operational_losses(a, cat; seed = 3)
+    @test abs(m(y[cat .> 0] .> 0) - (1 - exp(-0.2))) < 0.005
+    @test abs(m(y[cat .== 0] .> 0) - (1 - exp(-0.1))) < 0.004
+    @test CapitalModel.operational_losses(with(a, one), cat; seed = 3) != y
+    @test CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 1) ==
+          CapitalModel.operational_losses(a, cat[1:300]; seed = 3, ntasks = 7)
+  end
+  @testset "in the model the last column, gross equal to net and never below 0" begin
+    # In the model: the last column, gross equal to net, never below 0
+    j = findfirst(==("operational"), on.classes)
+    @test on.classes == ["property", "liability", "reserve_property", "reserve_liability",
+                         "market_assets", "market_reserves", "default", "operational"]
+    @test on.gross[:, j] == on.net[:, j] && minimum(on.net[:, j]) == 0
+    s = simulate_losses(a; years = 4000, seed = 2)
+    @test on.net[:, j] == CapitalModel.operational_losses(a, s.catastrophe[:, 1]; seed = 2)
+  end
+  @testset "switched off, operational has no column and the others are unchanged" begin
+    # Switched off: no column, and the others unchanged
+    off = run_model(a; years = 4000, seed = 2, without = ["operational"])
+    @test off.classes == on.classes[1:(end - 1)]
+    @test on.gross[:, 1:(end - 1)] == off.gross && on.net[:, 1:(end - 1)] == off.net
+    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test CapitalModel.check_without(CapitalModel.RISKS) === nothing
+  end
 end
 
-@testset "headline figures" begin
+@testset "summary capital and allocations of a 100,000-year run are within 0.051 of the pinned figures" begin
   a = data_assumptions()
   c = Dict(CapitalModel.capital_summary(a, run_model(a; years = 100_000, seed = 2026)))
+  # The defaults' headline figures (100,000 years, seed 2026), as README.md gives
+  # them under "With every risk on". They change only with a deliberate change
+  # to the model or to the assumptions; update README.md with them.
   pins = ["required_capital_var995" => 109.4,
           "required_capital_tvar995" => 140.1,
           "allocated_tvar995_property" => 53.8,
@@ -873,7 +942,7 @@ end
   end
 end
 
-@testset "loss spreads" begin
+@testset "large and catastrophe loss standard deviations are within 6% of the Poisson-lognormal formula" begin
   a = data_assumptions()
   s = simulate_losses(a; years = 100_000, seed = 1)
   # A Poisson count of lognormal sizes: variance lambda mu^2 (1 + cv^2)
@@ -912,7 +981,7 @@ end
   end
 end
 
-@testset "reserves at a yield above inflation" begin
+@testset "at a yield above expected inflation each reserve column's mean is near 0 (within 0.25)" begin
   a = data_assumptions()
   b = with(a, "economy.yield" => 0.05)
   @test b["economy.yield"] != b["economy.expected_inflation"]
@@ -923,7 +992,7 @@ end
   end
 end
 
-@testset "default and market reserves in the run" begin
+@testset "default and market_reserves columns equal recomputation from catastrophes, recoveries, reserve rows" begin
   a = data_assumptions()
   b = with(a, "credit.default_probability" => 0.3, "credit.default_probability_stressed" => 1.0)
   n = 4000
@@ -955,7 +1024,7 @@ end
   @test all(isapprox.(col("market_reserves"), want; atol = 1e-9))
 end
 
-@testset "each reserve link its own" begin
+@testset "reserve columns follow their own links: rho 1 matches property ranks, rho 0 leaves liability near 0" begin
   a = data_assumptions()
   b = with(a, "link.reserve_property.rho" => 1.0, "link.reserve_liability.rho" => 0.0)
   y = run_model(b; years = 4000, seed = 2, without = ["inflation"])
@@ -996,7 +1065,7 @@ script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script
 # The result of one of the runs started above
 script_run(call...) = fetch(script_runs[call])
 
-@testset "scripts/run_model.jl" begin
+@testset "scripts/run_model.jl prints summary lines, writes years.csv and run.toml with hashes; bad usage exits 2" begin
   a = data_assumptions()
   n = 200
   dir = run_out
@@ -1030,9 +1099,10 @@ script_run(call...) = fetch(script_runs[call])
   @test occursin("usage:", r.err)
 end
 
-@testset "scripts/compare_links.jl" begin
+@testset "scripts/compare_links.jl prints table and run rows with the header; usage error exits 2" begin
   header = "link,measure,required_capital,property,liability,property_standalone,liability_standalone"
-  # The twenty-year table at 90%; its first row is the figures of "Twenty years"
+  # The twenty-year table at 90%; its first row is the figures of
+  # "the twenty years give the hand-computed VaR, TVaR, capital and allocation at 90%"
   r = script_run("compare_links.jl", "--table")
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
@@ -1057,7 +1127,7 @@ end
   @test occursin("usage:", r.err)
 end
 
-@testset "scripts/reserve_risk.jl" begin
+@testset "scripts/reserve_risk.jl prints class and view rows, reserves match, sds add; usage error exits 2" begin
   res = load_reserves(data_assumptions())
   r = script_run("reserve_risk.jl", "--years", "200", "--seed", "1")
   @test r.status == 0
@@ -1084,7 +1154,7 @@ end
   @test occursin("usage:", r.err)
 end
 
-@testset "reserves passed into the run" begin
+@testset "reserves passed to run_model change new business and reserve columns; same ones agree; files found" begin
   a = data_assumptions()
   r = load_reserves(a)
   # Every paid amount after the first development year raised by 30%
@@ -1366,7 +1436,7 @@ end
   @test link_years(b, Countermonotone(); seed = 1).net[:, 2] == [3, 2, 1]
 end
 
-@testset "the error formulas on four origin years" begin
+@testset "mack and Merz-Wuthrich errors refuse three origin years with a message; four years match by hand" begin
   t3 = Triangle(tri([[100, 200, 300], [100, 220], [100]]))
   @test refusal(() -> mack_errors(t3)) == "the error formulas need at least four origin years, got 3"
   @test refusal(() -> merz_wuthrich_errors(t3)) == "the error formulas need at least four origin years, got 3"
@@ -1415,7 +1485,7 @@ end
   @test all(id -> haskey(M.RULE_OF_ID, id), M.ASSUMPTION_IDS) && length(M.RULE_OF_ID) == 42
 end
 
-@testset "real_within" begin
+@testset "real_within accepts reals inside bounds; rejects those outside, Bool, text, NaN, and Inf if finite" begin
   rw = CapitalModel.real_within
   @test rw(0, 0, 1) && rw(1, 0, 1) && rw(0.5, 0, 1) && rw(-1, -1, 1)
   @test !rw(-0.1, 0, 1) && !rw(1.1, 0, 1)
@@ -1427,7 +1497,7 @@ end
   @test rw(0.1, 0.1, Inf; finite = true) && !rw(0.09, 0.1, Inf; finite = true)
 end
 
-@testset "assumption_list" begin
+@testset "assumption_list returns the given list, allows an empty one, refuses a missing or non-array one" begin
   al(d) = CapitalModel.assumption_list(d, "f.toml")
   l = Any[Dict("id" => "own_funds")]
   @test al(Dict("assumption" => l)) === l
@@ -1437,7 +1507,7 @@ end
   end
 end
 
-@testset "check_entry" begin
+@testset "check_entry returns the id of a good entry; missing, mistyped, repeated, unknown fields are refused" begin
   list = TOML.parsefile(ASSUMPTIONS_FILE)["assumption"]
   good = list[1]                                     # own_funds
   plan = only(filter(e -> e["id"] == "plan.property.loss_ratio", list))
@@ -1468,7 +1538,7 @@ end
   @test refusal(() -> ce(with_field(with_field(good, "unit", 1), "invented", "no"))) == "f.toml: own_funds: unit must be text"
 end
 
-@testset "check_value" begin
+@testset "check_value accepts valid values of each id and refuses out-of-range or mistyped ones with its rule" begin
   cv(id, v) = CapitalModel.check_value(id, v, "f.toml")
   ok(id, v) = cv(id, v) === nothing
   a = data_assumptions()
@@ -1512,7 +1582,7 @@ end
   end
 end
 
-@testset "check_complete" begin
+@testset "check_complete accepts any order and extras; refuses a missing id, naming the first in order" begin
   ids = CapitalModel.ASSUMPTION_IDS
   cc(found) = CapitalModel.check_complete(found, "f.toml")
   @test cc(ids) === nothing
@@ -1543,7 +1613,7 @@ end
 # One place splits a run into tasks (#76)
 # ---------------------------------------------------------------------------
 
-@testset "in_tasks" begin
+@testset "in_tasks gives every row to exactly one contiguous range for any n and k; ntasks below 1 refused" begin
   for (n, k) in ((0, 1), (0, 3), (1, 4), (10, 1), (10, 3), (10, 10), (3, 7), (1000, 4))
     hits = zeros(Int, n)
     got = UnitRange{Int}[]
@@ -1587,7 +1657,7 @@ end
 # The confidence level, the discount multiplier and the carry-over, once each (#77)
 # ---------------------------------------------------------------------------
 
-@testset "confidence level, discount multiplier and carry-over" begin
+@testset "CONFIDENCE is 0.995 and summary uses it; discount multiplier and carry-over steps match hand values" begin
   M = CapitalModel
   @test M.CONFIDENCE === 0.995
   a = data_assumptions()
@@ -1615,7 +1685,7 @@ end
   @test M.discounted_value(w, 0.1, 1.0, 0.5) ≈ 0.5 * m1 + 0.3 * m2 + 0.2 * m3
 end
 
-@testset "run_model steps: class_column" begin
+@testset "run_model steps: class_column finds a class by name in any order; absent or repeated name refused" begin
   M = CapitalModel
   @test M.class_column(["property", "liability"], "property") == 1
   @test M.class_column(["liability", "property"], "property") == 2
@@ -1626,7 +1696,7 @@ end
         "column property appears 2 times in property, liability, property"
 end
 
-@testset "run_model steps: apply_cover!" begin
+@testset "run_model steps: apply_cover! recovers on property by name in any order, lowers net; unknown refused" begin
   M = CapitalModel
   l = Layer(30, 40)
   # Property's storms are 20, 50 and 100: recoveries 0, 20 and 40 (the limit).
@@ -1643,7 +1713,7 @@ end
   @test_throws ArgumentError M.apply_cover!(copy(net), l, ["liability", "x"], cats)
 end
 
-@testset "run_model steps: inflate_new_business!" begin
+@testset "run_model steps: inflate_new_business! raises gross and net by the carried excess, found by name" begin
   M = CapitalModel
   # Liability first. Property's attritional plus large loss is 1.0 then 1.5.
   ys = Years(["liability", "property"], [10.0 1.0; 20.0 2.0], [10.0 0.5; 20.0 2.0])
@@ -1666,7 +1736,7 @@ end
   @test yq.gross ≈ ys.gross && yq.net ≈ ys.net
 end
 
-@testset "run_model steps: add_further_columns" begin
+@testset "run_model steps: add_further_columns appends only the given columns in order; none gives the input" begin
   M = CapitalModel
   ys = Years(["liability", "property"], [1.0 2.0; 3.0 4.0], [1.0 1.5; 3.0 4.0])
   @test M.add_further_columns(ys) === ys

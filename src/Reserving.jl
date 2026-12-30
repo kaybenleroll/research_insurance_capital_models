@@ -6,25 +6,29 @@
 # ---------------------------------------------------------------------------
 
 """
-    Triangle(paid; tail = 1.0)
+    Triangle(paid; tail = 1.0, latest_origin_year = nothing)
 
 A claims triangle of cumulative payments. Row `i` is an origin year (oldest
 first) and column `k` a development year. `paid` must be square, of at least
 two rows, with a positive finite number in every known cell (`i + k <= n + 1`)
 and `NaN` in every other. `tail` (at least 1) is the factor from the last
 column to ultimate; its payment is made in one lump the year after the last
-column. Throws an `ArgumentError` otherwise.
+column. `latest_origin_year` is the calendar year of the last row, which is
+also that of the latest diagonal, or `nothing` when it is not known (a
+triangle built from a matrix); `read_triangle` sets it. Throws an
+`ArgumentError` otherwise.
 """
 struct Triangle
   paid::Matrix{Float64}
   tail::Float64
-  function Triangle(paid::AbstractMatrix{<:Real}; tail::Real = 1.0)
+  latest_origin_year::Union{Int, Nothing}
+  function Triangle(paid::AbstractMatrix{<:Real}; tail::Real = 1.0,
+                    latest_origin_year::Union{Integer, Nothing} = nothing)
     n = size(paid, 1)
     size(paid, 2) == n ||
       throw(ArgumentError("a triangle must be square, got $(size(paid, 1)) by $(size(paid, 2))"))
     n >= 2 || throw(ArgumentError("a triangle needs at least two origin years, got $n"))
-    (isfinite(tail) && tail >= 1) ||
-      throw(ArgumentError("tail must be a finite number of at least 1, got $tail"))
+    check_tail(tail)
     p = Matrix{Float64}(paid)
     for i in 1:n, k in 1:n
       if i + k <= n + 1
@@ -34,19 +38,26 @@ struct Triangle
         isnan(p[i, k]) || throw(ArgumentError("cell ($i, $k) is in the future and must be NaN"))
       end
     end
-    new(p, Float64(tail))
+    new(p, Float64(tail), latest_origin_year)
   end
 end
+
+# The tail factor's rule, the one place it is written.
+check_tail(tail::Real) = (isfinite(tail) && tail >= 1) ||
+  throw(ArgumentError("tail must be a finite number of at least 1, got $tail"))
 
 """
     read_triangle(path; tail = 1.0) -> Triangle
 
 Read a table with the header `origin_year,paid_1,...,paid_n` and one row per
-origin year, oldest first; an empty field is a cell not yet known. Lines
-starting with `#`, and empty lines, are skipped. The `origin_year` column is
-read past and not stored.
+origin year; an empty field is a cell not yet known. Lines starting with `#`,
+and empty lines, are skipped. The origin years must be whole numbers, oldest
+first, each one more than the last; the latest is kept as `latest_origin_year`.
+Every error about the file starts with `path`; a bad `tail` (it comes from the
+assumptions) is refused without it.
 """
 function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
+  check_tail(tail)   # from the assumptions, not the file: its error names no file
   lines = data_lines(path; comments = true)
   isempty(lines) && throw(ArgumentError("$path is empty"))
   header = strip.(split(lines[1][2], ','))
@@ -55,16 +66,32 @@ function read_triangle(path::AbstractString; tail::Real = 1.0)::Triangle
   nc = length(header) - 1
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
+  years = Int[]
   for i in 1:nr
     ln, l = lines[i + 1]
     f = strip.(split(l, ','))
     length(f) == nc + 1 ||
       throw(ArgumentError("$path: line $ln has $(length(f)) fields, expected $(nc + 1)"))
+    year = parse_cell(Int, path, ln, 1, "origin_year", f[1])
+    if !isempty(years)
+      prev = years[end]
+      year == prev && throw(ArgumentError("$path: line $ln repeats origin year $year"))
+      year < prev &&
+        throw(ArgumentError("$path: line $ln: origin year $year comes after $prev; the years must be oldest first"))
+      year == prev + 1 ||
+        throw(ArgumentError("$path: line $ln: origin year $year follows $prev; the years must be consecutive"))
+    end
+    push!(years, year)
     for k in 1:nc
       isempty(f[k + 1]) || (m[i, k] = parse_cell(Float64, path, ln, k + 1, header[k + 1], f[k + 1]))
     end
   end
-  Triangle(m; tail = tail)
+  try
+    Triangle(m; tail = tail, latest_origin_year = isempty(years) ? nothing : years[end])
+  catch e
+    e isa ArgumentError || rethrow()
+    throw(ArgumentError("$path: $(e.msg)"))
+  end
 end
 
 # The latest known amount of origin year i, in column n + 1 - i.
@@ -310,29 +337,34 @@ end
     restate(t, rates) -> Triangle
 
 `t` with every past payment restated to prices at the valuation date. The
-latest diagonal is calendar year `maximum(keys(rates))`, so cell `(i, k)` was
-paid in calendar year `last + i + k - n - 1`. Each yearly (not cumulative)
+latest diagonal is calendar year `latest_year = maximum(keys(rates))`, which
+must be `t.latest_origin_year` when `t` has one; cell `(i, k)` was paid in
+calendar year `latest_year + i + k - n - 1`. Each yearly (not cumulative)
 payment is multiplied by `(1 + rate in its year)^0.5` and by `1 + rate` of
-every later year up to the last, then added up again. The tail is kept.
-Throws an `ArgumentError` unless `rates` has every calendar year from
-`last - n + 1` to `last`.
+every later year up to `latest_year`, then added up again. The tail and the
+latest origin year are kept. Throws an `ArgumentError` unless `rates` ends in
+the triangle's latest origin year (when it has one) and has every calendar
+year from `latest_year - n + 1` to `latest_year`.
 """
 function restate(t::Triangle, rates::AbstractDict{<:Integer, <:Real})::Triangle
   n = size(t.paid, 1)
-  last = maximum(keys(rates))
-  all(c -> haskey(rates, c), (last - n + 1):last) ||
-    throw(ArgumentError("need a rate for every calendar year from $(last - n + 1) to $last"))
-  factor(c) = sqrt(1 + rates[c]) * prod((1 + rates[d] for d in (c + 1):last); init = 1.0)
+  latest_year = maximum(keys(rates))
+  t.latest_origin_year === nothing || t.latest_origin_year == latest_year ||
+    throw(ArgumentError("the rates end in calendar year $latest_year, but the triangle's " *
+                        "latest origin year is $(t.latest_origin_year)"))
+  all(year -> haskey(rates, year), (latest_year - n + 1):latest_year) ||
+    throw(ArgumentError("need a rate for every calendar year from $(latest_year - n + 1) to $latest_year"))
+  factor(year) = sqrt(1 + rates[year]) * prod((1 + rates[d] for d in (year + 1):latest_year); init = 1.0)
   p = fill(NaN, n, n)
   for i in 1:n
     cum = 0.0
     for k in 1:(n + 1 - i)
       paid = t.paid[i, k] - (k > 1 ? t.paid[i, k - 1] : 0.0)
-      cum += paid * factor(last + i + k - n - 1)
+      cum += paid * factor(latest_year + i + k - n - 1)
       p[i, k] = cum
     end
   end
-  Triangle(p; tail = t.tail)
+  Triangle(p; tail = t.tail, latest_origin_year = t.latest_origin_year)
 end
 
 # The repository's data directory, the default of `reserve_files` and `load_reserves`.

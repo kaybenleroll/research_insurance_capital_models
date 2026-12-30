@@ -238,7 +238,9 @@ origin year (rows, oldest first) and development year (columns), with `NaN`
 where not yet known, and a tail factor of at least 1 (default 1): the growth
 from the last column to ultimate, paid in one lump the year after the last
 column. `read_triangle` reads one from a CSV file, skipping lines that start
-with `#`. `chain_ladder` gives the development factors and each origin year's
+with `#`. Its `origin_year` column must hold consecutive whole years, oldest
+first; the latest is kept with the triangle, and an error about the file starts
+with its path. `chain_ladder` gives the development factors and each origin year's
 reserve (Appendix A.1). `mack_errors` gives Mack's standard error to ultimate
 (Appendix A.2) and `merz_wuthrich_errors` the Merz-Wüthrich standard error of
 the one-year result (Appendix A.3), by origin year and in total; both need at
@@ -276,7 +278,9 @@ restated, each with its tail.
 **Restated to today's prices.** Every past payment is restated to prices at
 the valuation date before the chain ladder is fitted. Origin year i after k
 years is paid in calendar year c = i + k - 1, and the latest diagonal is
-calendar year 10. Each yearly (not cumulative) payment is multiplied by
+calendar year 10. `restate` refuses a rates table whose last year is not the
+triangle's latest origin year, so `claims_inflation.csv` cannot gain a later
+year before the triangles do. Each yearly (not cumulative) payment is multiplied by
 (1 + rate in c)^0.5, for the half year of inflation since it was paid on
 average, and by (1 + rate) for every later year up to 10. The payments are
 then added up again. Restating does not lower the risk: liability's one-year

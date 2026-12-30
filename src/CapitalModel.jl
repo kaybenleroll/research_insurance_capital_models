@@ -30,7 +30,8 @@ include("assumptions.jl")
 # Run `fill!(rows)` over 1:n in `ntasks` tasks of consecutive rows, and wait
 # for them all: task k takes rows div(n (k - 1), ntasks) + 1 to div(n k, ntasks),
 # so every row goes to exactly one task, and a task may get none. The one
-# place that spawns tasks.
+# place that spawns tasks, and the one check of `ntasks`: the simulations that
+# call it leave the check to it.
 function in_tasks(fill!::Function, n::Integer, ntasks::Integer)
   ntasks >= 1 || throw(ArgumentError("ntasks must be at least 1, got $ntasks"))
   bounds = [div(n * k, ntasks) for k in 0:ntasks]

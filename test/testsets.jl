@@ -1472,6 +1472,60 @@ end
   end
 end
 
+@testset "read_triangle keeps consecutive oldest-first whole origin years; its errors name the file, a bad tail's does not" begin
+  rows(y1, y2, y3) = "origin_year,paid_1,paid_2,paid_3\n$y1,50,75,90\n$y2,60,90,\n$y3,56,,\n"
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, rows(2000, 2001, 2002))
+    t = read_triangle(p)
+    @test t.latest_origin_year == 2002
+    @test Triangle(t.paid).latest_origin_year === nothing
+    write(p, rows(2001, 2000, 2002))
+    @test refusal(() -> read_triangle(p)) == "$p: line 3: origin year 2000 comes after 2001; the years must be oldest first"
+    write(p, rows(2002, 2001, 2000))
+    @test refusal(() -> read_triangle(p)) == "$p: line 3: origin year 2001 comes after 2002; the years must be oldest first"
+    write(p, rows(2000, 2001, 2003))
+    @test refusal(() -> read_triangle(p)) == "$p: line 4: origin year 2003 follows 2001; the years must be consecutive"
+    write(p, rows(2000, 2001, 2001))
+    @test refusal(() -> read_triangle(p)) == "$p: line 4 repeats origin year 2001"
+    write(p, rows(2000, "2001.5", 2002))
+    @test refusal(() -> read_triangle(p)) == "$p: line 3, column 1 (origin_year): \"2001.5\" is not a whole number"
+    write(p, rows(2000, "x", 2002))
+    @test refusal(() -> read_triangle(p)) == "$p: line 3, column 1 (origin_year): \"x\" is not a whole number"
+    # The Triangle constructor's errors, as read from a file
+    write(p, "origin_year,paid_1,paid_2\n2000,1,2\n2001,-1,\n")
+    @test refusal(() -> read_triangle(p)) == "$p: cell (2, 1) must be a positive number, got -1.0"
+    write(p, "origin_year,paid_1,paid_2\n2000,1,2\n2001,1,\n2002,1,\n")
+    @test refusal(() -> read_triangle(p)) == "$p: a triangle must be square, got 3 by 2"
+    write(p, "origin_year,paid_1,paid_2\n2000,1,2\n2001,1,2\n")
+    @test refusal(() -> read_triangle(p)) == "$p: cell (2, 2) is in the future and must be NaN"
+    # A bad tail comes from the assumptions, not the file
+    write(p, rows(2000, 2001, 2002))
+    @test refusal(() -> read_triangle(p; tail = 0.5)) == "tail must be a finite number of at least 1, got 0.5"
+  end
+end
+
+@testset "restate needs rates ending in the triangle's latest origin year and keeps that year" begin
+  mktempdir() do d
+    p = joinpath(d, "t.csv")
+    write(p, "origin_year,paid_1,paid_2,paid_3\n2000,50,75,90\n2001,60,90,\n2002,56,,\n")
+    t = read_triangle(p)
+    rates(last_year) = Dict(y => 0.02 for y in 1995:last_year)
+    u = CapitalModel.restate(t, rates(2002))
+    @test u.latest_origin_year == 2002 && u.tail == t.tail
+    for s in (t, u)
+      @test refusal(() -> CapitalModel.restate(s, rates(2001))) ==
+            "the rates end in calendar year 2001, but the triangle's latest origin year is 2002"
+      @test refusal(() -> CapitalModel.restate(s, rates(2003))) ==
+            "the rates end in calendar year 2003, but the triangle's latest origin year is 2002"
+    end
+    # A triangle built from a matrix has no origin year: the rates' last year is taken
+    v = CapitalModel.restate(Triangle(t.paid), Dict(y => 0.02 for y in 1:10))
+    @test v.latest_origin_year === nothing
+    @test isequal(v.paid, u.paid)
+  end
+end
+
 @testset "read_rates says where a bad line is" begin
   rates(p) = CapitalModel.read_rates(p)
   mktempdir() do d

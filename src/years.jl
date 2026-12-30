@@ -28,10 +28,12 @@ end
 # The lines of the file at `path` that hold data, each with its line number in
 # the file (counting from 1, blank and comment lines included) and stripped of
 # surrounding space. Empty lines are dropped, and with `comments`, lines
-# starting with `#` too.
-function data_lines(path::AbstractString; comments::Bool = false)
+# starting with `#` too. With `bytes`, the lines are those of `bytes` and `path`
+# only names the file.
+function data_lines(path::AbstractString; comments::Bool = false,
+                    bytes::Union{Nothing, AbstractVector{UInt8}} = nothing)
   out = Tuple{Int, String}[]
-  for (n, l) in enumerate(eachline(path))
+  for (n, l) in enumerate(eachline(bytes === nothing ? path : IOBuffer(bytes)))
     s = strip(l)
     (isempty(s) || (comments && startswith(s, "#"))) || push!(out, (n, String(s)))
   end

@@ -148,7 +148,7 @@ function check_premiums(a::Assumptions; source = "assumptions")
 end
 
 """
-    load_assumptions(path) -> Assumptions
+    load_assumptions(path; bytes = nothing) -> Assumptions
 
 Read a TOML file of `[[assumption]]` tables, each with `id`, `value`, `unit`,
 `owner`, `reason`, `alternatives` (an array), `disproof` and `invented` (a
@@ -156,10 +156,15 @@ boolean). Plan loss ratios must also have `gap_reason`. Throws an
 `ArgumentError` if an entry lacks a field, if an id is repeated, missing or
 unknown, or if a value has the wrong type or is out of range, if a gross
 premium is 0, if the reinsurance premium is above the property gross premium,
-or if the operational costs do not fit together.
+or if the operational costs do not fit together. With `bytes` (the contents of
+the file, read earlier), those are parsed and `path` only names the file.
 """
-function load_assumptions(path::AbstractString)::Assumptions
-  list = assumption_list(TOML.parsefile(path), path)
+function load_assumptions(path::AbstractString; bytes = nothing)::Assumptions
+  # With `bytes`, parse those (as TOML.parsefile does, so errors name the file).
+  # `copy`: String(v) would empty the caller's vector.
+  parsed = bytes === nothing ? TOML.parsefile(path) :
+    TOML.parse(TOML.Parser(String(copy(bytes)); filepath = abspath(path)))
+  list = assumption_list(parsed, path)
   entries = Dict{String, Dict{String, Any}}()
   for (i, e) in enumerate(list)
     id = check_entry(e, i, keys(entries), path)

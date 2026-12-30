@@ -1143,10 +1143,17 @@ run_model_usage_errors = [
 # testset then waits for its own runs, so a failure is reported under its script.
 # Only the two run_model.jl runs with --out write files, each into a new directory.
 run_out = joinpath(mktempdir(), "run")
+# An --out that names an existing file, and one in which no file can be made
+# (/proc takes no new file, with or without root, so the test does not rely
+# on file permissions).
+out_file = let p = tempname(); write(p, "not a directory\n"); p end
+out_refusals = (("run_model.jl", "--years", "200", "--out", out_file),
+                ("run_model.jl", "--years", "200", "--out", "/proc"))
 script_slots = Base.Semaphore(Threads.nthreads())
 script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script_slots)) for call in (
   ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out),
   set_run,
+  out_refusals...,
   ("run_model.jl", "--years", "x"),
   [("run_model.jl", args...) for (args, _) in run_model_usage_errors]...,
   ("compare_links.jl", "--table"),
@@ -1252,6 +1259,42 @@ end
   @test meta["cover"] == false
   @test meta["without"] == w
   @test meta["years"] == 200 && meta["seed"] == 1
+end
+
+@testset "scripts/run_model.jl refuses an --out that is a file or cannot be written, naming it, before simulating" begin
+  for call in out_refusals
+    r = script_run(call...)
+    @test r.status != 0
+    @test occursin("run_model.jl: --out " * call[end], r.err)
+    @test isempty(r.out)          # nothing printed: no figure was worked out
+  end
+  @test read(out_file, String) == "not a directory\n"
+end
+
+@testset "load_run_data records the hashes of the files as loaded, not as changed afterwards" begin
+  files = ("assumptions.toml", "claims_inflation.csv", "triangle_property.csv", "triangle_liability.csv")
+  d = mktempdir()
+  for f in files
+    cp(joinpath(CapitalModel.DATA_DIR, f), joinpath(d, f))
+  end
+  loaded = Dict(f => bytes2hex(sha256(read(joinpath(d, f)))) for f in files)
+  r = CapitalModel.load_run_data(d)
+  for f in files                # change every file after it was loaded
+    open(io -> println(io, "\n# changed after loading"), joinpath(d, f), "a")
+  end
+  @test sort(collect(keys(r.hashes))) == sort([first(splitext(f)) * "_sha256" for f in files])
+  for f in files
+    @test r.hashes[first(splitext(f)) * "_sha256"] == loaded[f]
+    @test r.hashes[first(splitext(f)) * "_sha256"] != bytes2hex(sha256(read(joinpath(d, f))))
+  end
+  a = data_assumptions()        # what was parsed is the data the other readers load
+  @test r.assumptions.entries == a.entries
+  ref = load_reserves(a)
+  for c in (:property, :liability)
+    @test isequal(getfield(r.reserves, c).paid, getfield(ref, c).paid)
+    @test getfield(r.reserves, c).tail == getfield(ref, c).tail
+    @test getfield(r.reserves, c).latest_origin_year == getfield(ref, c).latest_origin_year
+  end
 end
 
 @testset "scripts/run_model.jl exits 2 with the usage and its own message for a bad link, an unknown risk or option, a missing value or --years 0" begin

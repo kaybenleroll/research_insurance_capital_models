@@ -207,7 +207,7 @@ or `countermonotone`; default from the assumptions), `--no-cover`,
 and net, to `DIR/years.csv`, and to `DIR/run.toml` the years, seed, link,
 cover, without, Julia version, code version, image and the SHA-256 of the assumptions
 file and of `data/triangle_property.csv`, `data/triangle_liability.csv` and
-`data/claims_inflation.csv`, so that the run can be repeated. It prints net premium, the 99.5% VaR
+`data/claims_inflation.csv`, so that the run can be repeated; `DIR` is created and checked to be writable before anything is simulated, and the hashes are of the bytes the run read. It prints net premium, the 99.5% VaR
 and TVaR, required capital on each, the one co-TVaR allocated capital line and one
 spread VaR allocated capital line per column (`allocated_tvar995_<column>`,
 `allocated_var995_<column>`), and the plan's and model's loss ratios, then `var995_low`, `var995_high`,

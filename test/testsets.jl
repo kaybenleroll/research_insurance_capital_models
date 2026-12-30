@@ -1603,6 +1603,28 @@ end
   end
 end
 
+@testset "load_reserves names the rates file and the triangle file when restate refuses them" begin
+  a = data_assumptions()
+  # A copy of the data files in a new directory, with the rates file changed by `f`
+  function copied_data(f)
+    local d = mktempdir()
+    foreach(p -> cp(p, joinpath(d, basename(p))), CapitalModel.reserve_files())
+    local p = joinpath(d, "claims_inflation.csv")
+    write(p, f(read(p, String)))
+    d
+  end
+  # Year 11 added to the rates: property's triangle, read first, ends in year 10
+  d = copied_data(s -> rstrip(s) * "\n11,0.030\n")
+  m = refusal(() -> load_reserves(a; dir = d))
+  @test m == "$(joinpath(d, "claims_inflation.csv")) and $(joinpath(d, "triangle_property.csv")): " *
+             "the rates end in calendar year 11, but the triangle's latest origin year is 10"
+  # Year 1's rate gone: property's triangle needs only years 5 to 10, liability's all ten
+  e = copied_data(s -> replace(s, r"^1,.*\n"m => ""))
+  n = refusal(() -> load_reserves(a; dir = e))
+  @test n == "$(joinpath(e, "claims_inflation.csv")) and $(joinpath(e, "triangle_liability.csv")): " *
+             "need a rate for every calendar year from 1 to 10"
+end
+
 @testset "compare_links.jl refuses --table with --years or --seed" begin
   for args in (["--table", "--years", "10"], ["--years", "10", "--table"],
                ["--table", "--seed", "3"], ["--seed", "3", "--table"])

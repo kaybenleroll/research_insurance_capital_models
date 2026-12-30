@@ -406,7 +406,9 @@ Each class's claims triangle, `triangle_property.csv` and
 Property has no tail; liability's is `reserve.liability.tail_factor`. The
 files are those of `reserve_files(dir)`. `bytes`, if given, is a NamedTuple
 `(rates, property, liability)` of the contents of those files, read earlier; they
-are parsed instead of the files.
+are parsed instead of the files. A refusal of `restate` is rethrown as an
+`ArgumentError` whose message starts with the paths of the rates file and of the
+triangle file concerned.
 """
 function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR, bytes = nothing)
   f = reserve_files(dir)
@@ -414,7 +416,20 @@ function load_reserves(a::Assumptions; dir::AbstractString = DATA_DIR, bytes = n
   r = read_rates(f.rates; bytes = b.rates)
   p = read_triangle(f.property; bytes = b.property)
   l = read_triangle(f.liability; tail = num(a, "reserve.liability.tail_factor"), bytes = b.liability)
-  (property = restate(p, r), liability = restate(l, r))
+  (property = restated(p, r, f.rates, f.property), liability = restated(l, r, f.rates, f.liability))
+end
+
+# `restate(t, rates)`, with a refusal rethrown prefixed by the rates file and the
+# triangle file it concerns, so that a table and a triangle that end in
+# different years, or a missing rate, name the files to look at.
+function restated(t::Triangle, rates::AbstractDict, rates_path::AbstractString,
+                  triangle_path::AbstractString)::Triangle
+  try
+    restate(t, rates)
+  catch e
+    e isa ArgumentError || rethrow()
+    throw(ArgumentError("$rates_path and $triangle_path: $(e.msg)"))
+  end
 end
 
 """

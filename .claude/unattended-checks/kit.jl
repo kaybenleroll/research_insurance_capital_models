@@ -128,7 +128,9 @@ names_(x, s) = has(x, y -> y === s || (y isa QuoteNode && y.value === s))
 ismacro(x, m) = x isa Expr && x.head === :macrocall && x.args[1] === Symbol(m)
 strings(x) = String[y for y in allnodes(x, y -> y isa String)]
 istestmacro(x) = ismacro(x, "@test") || ismacro(x, "@test_throws")
-assertions(root) = length(testnodes(istestmacro, root))
+# #117 deletes the tautological `isdefined` line, so it is in no count, before or after.
+tautology(x) = has(x, y -> iscall(y, :isdefined) && y.args[end] == QuoteNode(:CapitalModel))
+assertions(root) = length(testnodes(x -> istestmacro(x) && !tautology(x), root))
 # A coarse floor: #116 removes exact duplicates, of which there are about 20.
 keeps_assertions() = need(assertions(".") >= assertions(tree(BASE)) - 30,
   "too many assertions are gone: ", assertions("."), " now, ", assertions(tree(BASE)), " before")
@@ -146,3 +148,145 @@ called(x) = Set{Symbol}(f for y in allnodes(x, y -> y isa Expr && y.head === :ca
                           for f in (y.args[1] isa Symbol ? [y.args[1]] :
                                     y.args[1] isa Expr && y.args[1].head === :. && y.args[1].args[end] isa QuoteNode ?
                                     [y.args[1].args[end].value] : []))
+
+function docstring(name)
+  for f in files("src"), x in allnodes(parsed(f), isdoc)
+    d = x.args[end]
+    n = fname(d)
+    n === name && return join(strings(x.args[end - 1]), " ")
+  end
+  fail("no docstring for ", name)
+end
+
+# Mutants of the scripts. A change to a script can only be seen by the testsets
+# which run one, so those are run first, the rest left out: a failure there is a
+# failure of the whole suite, and only if they pass is the whole suite run. The
+# mutants are run a few at a time, each worker in its own copy.
+
+# A copy of `root` whose tests leave out the testsets which run no script: each
+# `include` of the tests is given a filter. Names marked are the script files and
+# the top-level helpers and variables which mention scripts.
+function scripts_only(root)
+  names = basename.(files(joinpath(root, "scripts")))
+  direct_(x) = x isa String && (occursin(r"\bscripts\b", x) || any(n -> occursin(n, x), names))
+  top = Pair{Symbol, Any}[]
+  function collect_(x)
+    x isa Expr || return
+    n = fname(x)
+    if n !== nothing
+      push!(top, n => x)
+    elseif x.head === :(=) && x.args[1] isa Symbol
+      push!(top, x.args[1] => x.args[2])
+    elseif ismacro(x, "@testset")
+      any(a -> a isa String && a == "CapitalModel", x.args) && foreach(collect_, x.args)
+    else
+      foreach(collect_, x.args)
+    end
+  end
+  foreach(((_, t),) -> collect_(t), testfiles(root))
+  marked = Set{Symbol}()
+  while true
+    more = [n for (n, d) in top if !(n in marked) && has(d, y -> direct_(y) || y in marked)]
+    isempty(more) && break
+    union!(marked, more)
+  end
+  d = joinpath(mktempdir(), "fast")
+  cp(root, d)
+  for f in files(joinpath(d, "test"))
+    write(f, replace(read(f, String), r"\binclude\((?=\"|joinpath)" => "include(scripts_only_, "))
+  end
+  runtests = joinpath(d, "test", "runtests.jl")
+  write(runtests, """
+  const MARKED_ = $(repr(marked))
+  const SCRIPTS_ = $(repr(names))
+  mentions_(x) = x isa Symbol ? x in MARKED_ : x isa QuoteNode ? mentions_(x.value) :
+    x isa String ? occursin(r"\\bscripts\\b", x) || any(n -> occursin(n, x), SCRIPTS_) :
+    x isa Expr && any(mentions_, x.args)
+  scripts_only_(x) = x isa Expr && x.head === :macrocall && x.args[1] === Symbol("@testset") && !mentions_(x) ? nothing : x
+  """ * read(runtests, String))
+  d
+end
+
+# A mutant: `script` is replaced by `text`, which runs the original, kept beside
+# it as NAME_wrapped.jl. `effect(root)` returns why the change shows nothing, or
+# nothing if it does show.
+wrapped_name(script) = replace(script, ".jl" => "_wrapped.jl")
+function caught(full, fast, script, text, effect, what)
+  function replaced(root, f)
+    p, orig = joinpath(root, "scripts", script), joinpath(root, "scripts", wrapped_name(script))
+    original = read(p, String)
+    write(orig, original)
+    write(p, text)
+    try
+      f()
+    finally
+      write(p, original)
+      rm(orig)
+    end
+  end
+  why = replaced(fast, () -> effect(fast))
+  why === nothing || return why
+  failed(r) = r.status != 0 && occursin("Test Summary", r.out * r.err)
+  replaced(fast, () -> failed(suite(fast))) && return nothing
+  r = replaced(full, () -> suite(full))
+  failed(r) ? nothing : r.status == 0 ? "the tests still pass when $what; a test must fail then" :
+    "$what: the tests did not run\n" * tail_(r.out * r.err)
+end
+
+# Every mutant (script, text, effect, what) must be caught by the tests.
+function script_mutants(root, mutants; workers = 4)
+  fast = scripts_only(root)
+  free = Channel{Tuple{String, String}}(workers)
+  for _ in 1:workers
+    d = mktempdir()
+    cp(root, joinpath(d, "full"))
+    cp(fast, joinpath(d, "fast"))
+    put!(free, (joinpath(d, "full"), joinpath(d, "fast")))
+  end
+  stop = Ref(false)
+  function job(m)
+    full, fast_ = take!(free)
+    try
+      stop[] && return nothing
+      why = if m === :unchanged
+        r = suite(fast_)
+        r.status == 0 ? nothing : "the tests do not pass before any change\n" * tail_(r.out * r.err)
+      else
+        caught(full, fast_, m...)
+      end
+      why === nothing || (stop[] = true)
+      why
+    finally
+      put!(free, (full, fast_))
+    end
+  end
+  found = asyncmap(job, Any[:unchanged; mutants]; ntasks = workers)
+  i = findfirst(!isnothing, found)
+  i === nothing || fail(found[i])
+end
+
+# A mutant which changes what a run of `script` gives, however the script is
+# written: it runs the original in a process of its own, which dies with the
+# wrapper (a test which times out leaves no orphan), and `code` changes the
+# status `s`, output `o` or messages `e`, seeing the arguments `a`. A run with
+# `args` must show the change, or the failure of the tests would say nothing.
+function run_mutant(script, code, args, what)
+  orig = wrapped_name(script)
+  text = """
+  let a = ARGS
+    out_, err_ = IOBuffer(), IOBuffer()
+    cmd = `setpriv --pdeathsig KILL \$(Base.julia_cmd()) --project=\$(Base.active_project()) --threads=\$(Threads.nthreads()) \$(joinpath(@__DIR__, "$orig")) \$a`
+    r = run(pipeline(ignorestatus(cmd); stdout = out_, stderr = err_))
+    s, o, e = r.exitcode, String(take!(out_)), String(take!(err_))
+    $code
+    print(o)
+    print(stderr, e)
+    exit(s)
+  end
+  """
+  function effect(root)
+    go(f) = (r = jl(root, joinpath(root, "scripts", f), args...); (r.status, r.out, r.err))
+    go(script) != go(orig) ? nothing : "$what: the wrapper changes nothing"
+  end
+  (script, text, effect, what)
+end

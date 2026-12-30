@@ -1,7 +1,10 @@
 # Proves #108: the placement and tail lump are written once, expected_payments
 # uses future_years, the covariance loop and the ntasks message appear once, and
-# payments and error formulas give the same numbers as BASE, tails included.
-# Names the builder must use: in_tasks, expected_payments, future_years.
+# payments and error formulas give the same numbers as BASE, tails included. Both
+# payment functions use one new helper, both error formulas use one new function
+# for their setup, and the ntasks message is in in_tasks.
+# Names the builder must use: in_tasks, expected_payments, future_years,
+# simulate_reserve, mack_errors, merz_wuthrich_errors, mack_parameters.
 include("kit.jl")
 using CapitalModel
 src = [nodoc(parsed(f)) for f in files("src")]
@@ -27,6 +30,24 @@ for f in collect(reached)
   haskey(D, f) && foreach(x -> union!(reached, called(x)), D[f])
 end
 need(:future_years in reached, "expected_payments does not use future_years")
+
+# The functions of src/ which `f` mentions, and those which they mention.
+function reach(f, seen = Set{Symbol}())
+  for d in D[f], g in keys(D)
+    g !== f && !(g in seen) && names_(d.args[2], g) && (push!(seen, g); reach(g, seen))
+  end
+  seen
+end
+new = new_functions()
+need(!isempty(intersect(new, reach(:expected_payments), reach(:simulate_reserve))) ||
+     :expected_payments in reach(:simulate_reserve),
+     "expected_payments and simulate_reserve do not use one new helper which places a row's payments")
+formulas = (:mack_errors, :merz_wuthrich_errors)
+need(!isempty(intersect(new, map(reach, formulas)...)) &&
+     !any(f -> any(d -> :mack_parameters in called(d), D[f]), formulas),
+     "the two error formulas do not take their shared setup from one new function")
+need(any(d -> any(contains("ntasks must be at least 1"), strings(d)), D[:in_tasks]),
+     "the ntasks message is not in in_tasks, which is to be the one check")
 
 a = load_assumptions("data/assumptions.toml")
 tl = load_reserves(a).liability

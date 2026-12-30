@@ -1,13 +1,10 @@
-# Proves #113: the link chain is explained (or gone), an interrupt in the
+# Proves #113: a comment says why the link chain stays (the issue's decision), an interrupt in the
 # precompile workload is rethrown while a bad data file still only warns, and the
 # comment on CONFIDENCE says why the output keys are written by hand.
 # Names the builder must use: none. The workload keeps a `try` on a line of its own.
 include("kit.jl")
-links = nodoc(parsed("src/links.jl"))
-if has(links, x -> iscall(x, :isa) || (x isa Expr && x.head === :call && x.args[1] === :isa))
-  need(occursin(r"\bisa\b|dispatch|chain|branch|closed"i, new_comments("src/links.jl")),
-       "F0011: no new comment in src/links.jl says why the isa chain stays")
-end
+need(occursin(r"\bisa\b|dispatch|chain|branch|closed"i, new_comments("src/links.jl")),
+     "F0011: no new comment in src/links.jl says why the isa chain stays")
 
 load(root) = jl(root, "-e", "using CapitalModel")
 root = instantiate(tree("HEAD"))

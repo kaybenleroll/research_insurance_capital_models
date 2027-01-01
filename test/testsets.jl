@@ -3,9 +3,8 @@
 # one block.
 #
 # The file is kept whole, not split by area (issue #151): its length matters for
-# maintainability only, while a split would mean a whole-file diff, care over
-# the top-level names the testsets share and the include order of the parts, and
-# the acceptance checks of other issues that read this file by name.
+# maintainability only, while a split would mean a whole-file diff and care over
+# the top-level names the testsets share and the include order of the parts.
 
 @testset "the twenty years give the hand-computed VaR, TVaR, capital and allocation at 90%" begin
   @test twenty_years.classes == ["property", "liability"]

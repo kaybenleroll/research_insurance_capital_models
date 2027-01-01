@@ -1162,26 +1162,35 @@ run_model_usage_errors = [
 run_out = joinpath(mktempdir(), "run")
 # An --out that names an existing file, and one in which no file can be made
 # (/proc takes no new file, with or without root, so the test does not rely
-# on file permissions).
+# on file permissions); Linux only, as the tests always run in a Linux container.
 out_file = let p = tempname(); write(p, "not a directory\n"); p end
 out_refusals = (("run_model.jl", "--years", "200", "--out", out_file),
                 ("run_model.jl", "--years", "200", "--out", "/proc"))
+# The other runs, each argument list written once: the testsets fetch a run by
+# the same name.
+default_run = ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out)
+bad_years_run = ("run_model.jl", "--years", "x")
+links_table_run = ("compare_links.jl", "--table")
+links_run = ("compare_links.jl", "--years", "200", "--seed", "1")
+links_bogus_run = ("compare_links.jl", "--bogus")
+reserve_run = ("reserve_risk.jl", "--years", "200", "--seed", "1")
+reserve_one_year_run = ("reserve_risk.jl", "--years", "1")
+# --table with --years or --seed, in either order
+table_refusals = (("compare_links.jl", "--table", "--years", "10"), ("compare_links.jl", "--years", "10", "--table"),
+                  ("compare_links.jl", "--table", "--seed", "3"), ("compare_links.jl", "--seed", "3", "--table"))
 script_slots = Base.Semaphore(Threads.nthreads())
 script_runs = Dict(call => @async(Base.acquire(() -> run_script(call...), script_slots)) for call in (
-  ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out),
+  default_run,
   set_run,
   out_refusals...,
-  ("run_model.jl", "--years", "x"),
+  bad_years_run,
   [("run_model.jl", args...) for (args, _) in run_model_usage_errors]...,
-  ("compare_links.jl", "--table"),
-  ("compare_links.jl", "--years", "200", "--seed", "1"),
-  ("compare_links.jl", "--bogus"),
-  ("reserve_risk.jl", "--years", "200", "--seed", "1"),
-  ("reserve_risk.jl", "--years", "1"),
-  ("compare_links.jl", "--table", "--years", "10"),
-  ("compare_links.jl", "--years", "10", "--table"),
-  ("compare_links.jl", "--table", "--seed", "3"),
-  ("compare_links.jl", "--seed", "3", "--table")))
+  links_table_run,
+  links_run,
+  links_bogus_run,
+  reserve_run,
+  reserve_one_year_run,
+  table_refusals...))
 
 # The result of one of the runs started above
 script_run(call...) = fetch(script_runs[call])
@@ -1199,11 +1208,33 @@ function run_model_figures(a; cover = true, kw...)
     "tvar995_low" => r.tvar995[1], "tvar995_high" => r.tvar995[2]]]
 end
 
+# The assertions that the two run_model.jl testsets below share, for the run `r`
+# of the script with the settings `kw` and --out `dir`: it succeeded, printed
+# the figures of a library run with those settings, and wrote a years.csv that
+# reads back as that run's years, numbered from 1.
+function shows_library_run(r, dir, a; kw...)
+  @test r.status == 0
+  got, want = printed_pairs(r.out), run_model_figures(a; kw...)
+  @test first.(got) == first.(want)
+  # Each figure is printed to three decimals
+  for ((k, v), (_, w)) in zip(got, want)
+    @test abs(v - w) <= 0.0005 + 1e-9
+  end
+  # years.csv holds every number in full, so it reads back exactly, year by year
+  ref = run_model(a; kw...)
+  file = joinpath(dir, "years.csv")
+  back = read_years(file)
+  @test back.classes == ref.classes
+  @test back.gross == ref.gross
+  @test back.net == ref.net
+  @test [parse(Int, split(l, ',')[1]) for l in readlines(file)[2:end]] == 1:size(ref.net, 1)
+end
+
 @testset "scripts/run_model.jl prints summary lines, writes years.csv and run.toml with hashes; bad usage exits 2" begin
   a = data_assumptions()
-  n = 200
+  n = 200                       # the years of default_run
   dir = run_out
-  r = script_run("run_model.jl", "--years", string(n), "--seed", "1", "--out", dir)
+  r = script_run(default_run...)
   @test r.status == 0
   # One `key value` line per figure of the summary, then the four ends of the ranges
   ref = run_model(a; years = n, seed = 1)
@@ -1228,7 +1259,7 @@ end
     @test meta[first(splitext(f)) * "_sha256"] == bytes2hex(sha256(read(joinpath(pkgdir(CapitalModel), "data", f))))
   end
   # A usage error exits with status 2 and prints the usage
-  r = script_run("run_model.jl", "--years", "x")
+  r = script_run(bad_years_run...)
   @test r.status == 2
   @test occursin("usage:", r.err)
   @test occursin("run_model.jl: --years needs a whole number, got x\nusage:", r.err)
@@ -1237,42 +1268,15 @@ end
 
 @testset "scripts/run_model.jl prints the library's summary and range figures, and years.csv holds the library's years" begin
   a = data_assumptions()
-  r = script_run("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out)
-  @test r.status == 0
-  got, want = printed_pairs(r.out), run_model_figures(a; years = 200, seed = 1)
-  @test first.(got) == first.(want)
-  # Each figure is printed to three decimals
-  for ((k, v), (_, w)) in zip(got, want)
-    @test abs(v - w) <= 0.0005 + 1e-9
-  end
-  # years.csv holds every number in full, so it reads back exactly, year by year
-  ref = run_model(a; years = 200, seed = 1)
-  back = read_years(joinpath(run_out, "years.csv"))
-  @test back.classes == ref.classes
-  @test back.gross == ref.gross
-  @test back.net == ref.net
-  @test [parse(Int, split(l, ',')[1]) for l in readlines(joinpath(run_out, "years.csv"))[2:end]] == 1:200
+  shows_library_run(script_run(default_run...), run_out, a; years = 200, seed = 1)
 end
 
 @testset "scripts/run_model.jl with --link, --no-cover and --without prints the figures of a library run with those settings and records them in run.toml" begin
   a = data_assumptions()
   # The link given differs from the assumed one, so that ignoring --link shows
   @test CapitalModel.link_spec(CapitalModel.assumed_link(a)) != "comonotone"
-  r = script_run(set_run...)
-  @test r.status == 0
   link, w = CapitalModel.parse_link("comonotone"), ["market", "operational"]
-  got = printed_pairs(r.out)
-  want = run_model_figures(a; years = 200, seed = 1, link = link, cover = false, without = w)
-  @test first.(got) == first.(want)
-  for ((k, v), (_, x)) in zip(got, want)
-    @test abs(v - x) <= 0.0005 + 1e-9
-  end
-  ref = run_model(a; years = 200, seed = 1, link = link, cover = false, without = w)
-  back = read_years(joinpath(set_run_out, "years.csv"))
-  @test back.classes == ref.classes
-  @test back.gross == ref.gross
-  @test back.net == ref.net
-  @test [parse(Int, split(l, ',')[1]) for l in readlines(joinpath(set_run_out, "years.csv"))[2:end]] == 1:200
+  shows_library_run(script_run(set_run...), set_run_out, a; years = 200, seed = 1, link = link, cover = false, without = w)
   meta = TOML.parsefile(joinpath(set_run_out, "run.toml"))
   @test meta["link"] == "comonotone"
   @test meta["cover"] == false
@@ -1352,7 +1356,7 @@ end
           ("countermonotone", figures(link_years(twenty_years, Countermonotone(); seed = 1).net)),
           ("independent_mean", independent),
           ("comonotone", figures(link_years(twenty_years, Comonotone(); seed = 1).net))]
-  rows = [split(l, ',') for l in split(chomp(script_run("compare_links.jl", "--table").out), '\n')[2:end]]
+  rows = [split(l, ',') for l in split(chomp(script_run(links_table_run...).out), '\n')[2:end]]
   @test length(rows) == length(want)
   for (row, (name, f)) in zip(rows, want)
     @test row[1] == name && row[2] == "tvar90"
@@ -1373,7 +1377,7 @@ end
     push!(want, (spec, "var995", [required_capital(total, sum(net), q; measure = :var); allocated_var_capital(y.net, net, q);
                                   [value_at_risk(y.net[:, j], q) for j in 1:2]]))
   end
-  rows = [split(l, ',') for l in split(chomp(script_run("compare_links.jl", "--years", "200", "--seed", "1").out), '\n')[2:end]]
+  rows = [split(l, ',') for l in split(chomp(script_run(links_run...).out), '\n')[2:end]]
   @test length(rows) == length(want)
   for (row, (spec, measure, w)) in zip(rows, want)
     @test row[1] == spec && row[2] == measure
@@ -1385,7 +1389,7 @@ end
   header = "link,measure,required_capital,property,liability,property_standalone,liability_standalone"
   # The twenty-year table at 90%; its first row is the figures of
   # "the twenty years give the hand-computed VaR, TVaR, capital and allocation at 90%"
-  r = script_run("compare_links.jl", "--table")
+  r = script_run(links_table_run...)
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == header
@@ -1394,7 +1398,7 @@ end
   @test all(l -> length(split(l, ',')) == 7 && split(l, ',')[2] == "tvar90", lines[2:end])
   @test lines[2] == "table,tvar90,39.5,24.0,15.5,80.0,67.5"
   # One model run per link, each read at three measures
-  r = script_run("compare_links.jl", "--years", "200", "--seed", "1")
+  r = script_run(links_run...)
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == header
@@ -1404,7 +1408,7 @@ end
         [(l, m) for l in links for m in ("tvar90", "tvar995", "var995")]
   @test all(l -> length(split(l, ',')) == 7, lines[2:end])
   # A usage error exits with status 2 and prints the usage
-  r = script_run("compare_links.jl", "--bogus")
+  r = script_run(links_bogus_run...)
   @test r.status == 2
   @test occursin("usage:", r.err)
   @test occursin("compare_links.jl: unknown option --bogus\nusage:", r.err)
@@ -1413,7 +1417,7 @@ end
 
 @testset "scripts/reserve_risk.jl prints class and view rows, reserves match, sds add; usage error exits 2" begin
   res = load_reserves(data_assumptions())
-  r = script_run("reserve_risk.jl", "--years", "200", "--seed", "1")
+  r = script_run(reserve_run...)
   @test r.status == 0
   lines = split(chomp(r.out), '\n')
   @test lines[1] == "class,view,reserve,formula_sd,simulated_sd,simulated_mean,var995"
@@ -1433,7 +1437,7 @@ end
     @test abs(num(rows[4 + k], 4) - hypot(num(rows[k], 4), num(rows[2 + k], 4))) <= 0.002
   end
   # A usage error exits with status 2 and prints the usage
-  r = script_run("reserve_risk.jl", "--years", "1")
+  r = script_run(reserve_one_year_run...)
   @test r.status == 2
   @test occursin("usage:", r.err)
   @test occursin("reserve_risk.jl: --years must be at least 2\nusage:", r.err)
@@ -1456,7 +1460,7 @@ end
   for (k, view) in enumerate(("one_year", "ultimate"))
     push!(want, ("together", view, want[k][3] + want[2 + k][3], hypot(want[k][4], want[2 + k][4]), want[k][5] .+ want[2 + k][5]))
   end
-  rows = [split(l, ',') for l in split(chomp(script_run("reserve_risk.jl", "--years", "200", "--seed", "1").out), '\n')[2:end]]
+  rows = [split(l, ',') for l in split(chomp(script_run(reserve_run...).out), '\n')[2:end]]
   @test length(rows) == length(want)
   # Each figure is printed to three decimals
   for (row, (c, v, reserve, fsd, x)) in zip(rows, want)
@@ -1648,9 +1652,8 @@ end
 end
 
 @testset "compare_links.jl refuses --table with --years or --seed" begin
-  for args in (["--table", "--years", "10"], ["--years", "10", "--table"],
-               ["--table", "--seed", "3"], ["--seed", "3", "--table"])
-    r = script_run("compare_links.jl", args...)
+  for call in table_refusals
+    r = script_run(call...)
     @test r.status == 2
     i = findfirst("usage:", r.err)
     @test i !== nothing && occursin("alternatives", r.err[1:first(i) - 1]) && occursin("--table", r.err[1:first(i) - 1])

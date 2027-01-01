@@ -791,8 +791,9 @@ end
     z1 = run_model(z; years = n, seed = 2, without = W)
     for j in 3:4
       @test isapprox(z0.net[:, j] .+ R[j - 2], f .* (z1.net[:, j] .+ R[j - 2]); atol = 1e-9)
-      # The carry-over adds to a positive surprise and takes from a negative one
-      @test m((on.net[:, j] .- z0.net[:, j]) .* (f .- 1) .>= 0) > 0.98
+      # The carry-over adds to a positive surprise and takes from a negative one; strictly,
+      # so that a carry-over with no effect (a difference of 0) fails
+      @test m((on.net[:, j] .- z0.net[:, j]) .* (f .- 1) .> 0) > 0.98
     end
   end
   @testset "the reserve columns take no premium and every column's share adds up" begin

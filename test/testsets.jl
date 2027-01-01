@@ -271,6 +271,21 @@ end
   @test_throws ArgumentError simulate_losses(a; years = -1, seed = 1)
 end
 
+@testset "zero loss parameters give zero losses, or the mean at zero cv" begin
+  a = data_assumptions()
+  for (c, j) in (("property", 1), ("liability", 2))
+    attritional_mean = a["loss.$c.attritional.mean"]
+    z = simulate_losses(with(a, "loss.$c.attritional.mean" => 0.0); years = 2000, seed = 7)
+    @test all(==(0.0), z.attritional[:, j])
+    @test any(>(0), z.large[:, j])
+    v = simulate_losses(with(a, "loss.$c.attritional.cv" => 0.0); years = 2000, seed = 7)
+    @test all(x -> x ≈ attritional_mean, v.attritional[:, j])
+    f = simulate_losses(with(a, "loss.$c.large.frequency" => 0.0); years = 2000, seed = 7)
+    @test all(==(0.0), f.large[:, j])
+    @test all(>(0), f.attritional[:, j])
+  end
+end
+
 @testset "link_years follows the scores" begin
   n = 2000
   rng = Xoshiro(1)
@@ -1797,6 +1812,21 @@ end
   @test refusal(() -> simulate_ultimate(flat; years = 3, seed = 1, name = "x")) == "the triangle has no scatter to resample"
 end
 
+
+@testset "a triangle with some columns without scatter bootstraps to finite reserves" begin
+  # Columns 1 and 3 have every individual factor equal (1.5 and 2); column 2 has 1.2, 1.3 and 1.1
+  t = Triangle(tri([[100, 150, 180, 360, 396], [120, 180, 234, 468], [100, 150, 165], [110, 165], [80]]))
+  s2 = CapitalModel.bootstrap_setup(t).s2
+  @test s2[1] == 0 && s2[3] == 0 && s2[2] > 0
+  @test all(isfinite, simulate_reserve(t; years = 200, seed = 1, name = "x"))
+  @test all(isfinite, simulate_ultimate(t; years = 200, seed = 1, name = "x"))
+end
+
+@testset "gamma_draw returns 0 for a negative mean and the mean for zero variance" begin
+  rng = Xoshiro(1)
+  @test CapitalModel.gamma_draw(rng, -1.0, 2.0) == 0.0
+  @test CapitalModel.gamma_draw(rng, 3.0, 0.0) == 3.0
+end
 @testset "negative sizes are refused" begin
   a = data_assumptions()
   tl = load_reserves(a).liability

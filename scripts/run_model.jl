@@ -99,8 +99,8 @@ end
 
 # Prints the summary, then the ends of the 95% ranges, which simulation_range
 # works out by running the model 10 more times. The call stays here, not in
-# main (issue #144): the comment at the call says what it runs, as does the
-# script's header, and the order of the printed lines follows from it.
+# main (issue #144): moving it would gain little, as the comment at the call
+# and the script's header already say what it runs.
 function print_summary(a, y, o, link, w, reserves)
   for (k, v) in CapitalModel.capital_summary(a, y; cover = o["cover"])
     println(k, " ", CapitalModel.fixed(v, 3))

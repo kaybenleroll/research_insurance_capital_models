@@ -14,8 +14,8 @@ default_rng(seed, year) =
 The part of each year's recovery that is never collected. There is one
 reinsurer. It fails in year i with probability `credit.default_probability`,
 or `credit.default_probability_stressed` if `catastrophe[i]` is at least the
-point at which the cover is exhausted (`reinsurance.property.retention` plus
-`reinsurance.property.limit`). In a year in which it fails,
+point at which the cover is exhausted (`exhaustion` of `property_layer(a)`:
+`reinsurance.property.retention` plus `reinsurance.property.limit`). In a year in which it fails,
 `credit.loss_given_default` of that year's recovery `recoveries[i]` is lost;
 otherwise nothing is. Recoveries on past storms are taken as collected. Each
 (seed, simulated year) has its own generator, drawn whatever the recovery, so
@@ -30,7 +30,7 @@ function default_losses(a::Assumptions, catastrophe::AbstractVector{<:Real},
   p = num(a, "credit.default_probability")
   ps = num(a, "credit.default_probability_stressed")
   lgd = num(a, "credit.loss_given_default")
-  exhausted = num(a, "reinsurance.property.retention") + num(a, "reinsurance.property.limit")
+  exhausted = exhaustion(property_layer(a))
   out = zeros(n)
   function fill_rows!(rows)
     for i in rows

@@ -32,3 +32,11 @@ Base.broadcastable(l::Layer) = Ref(l)
 What `layer` pays on `loss`: `min(max(loss - retention, 0), limit)`.
 """
 recovery(l::Layer, loss::Real) = min(max(loss - l.retention, 0.0), l.limit)
+
+# The loss at which `layer` is exhausted: from there on it pays its whole limit.
+exhaustion(l::Layer) = l.retention + l.limit
+
+# The property catastrophe cover of the assumptions, the one place it is built:
+# for the run's recoveries and for the reinsurer's stressed default probability.
+property_layer(a) =
+  Layer(num(a, "reinsurance.property.retention"), num(a, "reinsurance.property.limit"))

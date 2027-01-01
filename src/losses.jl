@@ -35,6 +35,26 @@ function compound(rng, frequency::Poisson, severity::LogNormal)
   s
 end
 
+# The distributions of each class's losses, the one place they are written: for
+# the draws of `simulate_losses` and the means of `expected_gross_losses`. An
+# attritional loss has one distribution; a large or catastrophe loss has two,
+# of the count and of the size of a claim. A component added here is in the
+# expected losses at once, but needs its own draw in `simulate_losses`.
+function loss_distributions(a::Assumptions)
+  total(id) = lognormal(num(a, "$id.mean"), num(a, "$id.cv"))
+  claims(id) = (Poisson(num(a, "$id.frequency")),
+                lognormal(num(a, "$id.severity_mean"), num(a, "$id.severity_cv")))
+  (property = (attritional = total("loss.property.attritional"),
+               large = claims("loss.property.large"),
+               catastrophe = claims("loss.property.catastrophe")),
+   liability = (attritional = total("loss.liability.attritional"),
+                large = claims("loss.liability.large")))
+end
+
+# The expected loss of one component of `loss_distributions`.
+expected_loss(d::LogNormal) = mean(d)
+expected_loss((frequency, severity)::Tuple{Poisson, LogNormal}) = mean(frequency) * mean(severity)
+
 # The generator for one (seed, class, component, simulated year).
 loss_rng(seed, class, component, year) =
   keyed_rng("CapitalModel.simulate_losses seed=$(seed) class=$(class) component=$(component) year=$(year)")
@@ -54,24 +74,17 @@ on the number of threads, and the first `n` years of a longer run equal an
 function simulate_losses(a::Assumptions; years::Integer, seed::Integer,
                          ntasks::Integer = Threads.nthreads())::Losses
   years >= 0 || throw(ArgumentError("years must be at least 0, got $years"))
-  pa = lognormal(num(a, "loss.property.attritional.mean"), num(a, "loss.property.attritional.cv"))
-  pn = Poisson(num(a, "loss.property.large.frequency"))
-  ps = lognormal(num(a, "loss.property.large.severity_mean"), num(a, "loss.property.large.severity_cv"))
-  cn = Poisson(num(a, "loss.property.catastrophe.frequency"))
-  cs = lognormal(num(a, "loss.property.catastrophe.severity_mean"), num(a, "loss.property.catastrophe.severity_cv"))
-  la = lognormal(num(a, "loss.liability.attritional.mean"), num(a, "loss.liability.attritional.cv"))
-  ln = Poisson(num(a, "loss.liability.large.frequency"))
-  ls = lognormal(num(a, "loss.liability.large.severity_mean"), num(a, "loss.liability.large.severity_cv"))
+  (; property, liability) = loss_distributions(a)
   att = zeros(years, 2)
   lrg = zeros(years, 2)
   cats = zeros(years, 2)           # the liability column stays zero
   function fill_rows!(rows)
     for i in rows
-      att[i, 1] = rand(loss_rng(seed, "property", "attritional", i), pa)
-      lrg[i, 1] = compound(loss_rng(seed, "property", "large", i), pn, ps)
-      cats[i, 1] = compound(loss_rng(seed, "property", "catastrophe", i), cn, cs)
-      att[i, 2] = rand(loss_rng(seed, "liability", "attritional", i), la)
-      lrg[i, 2] = compound(loss_rng(seed, "liability", "large", i), ln, ls)
+      att[i, 1] = rand(loss_rng(seed, "property", "attritional", i), property.attritional)
+      lrg[i, 1] = compound(loss_rng(seed, "property", "large", i), property.large...)
+      cats[i, 1] = compound(loss_rng(seed, "property", "catastrophe", i), property.catastrophe...)
+      att[i, 2] = rand(loss_rng(seed, "liability", "attritional", i), liability.attritional)
+      lrg[i, 2] = compound(loss_rng(seed, "liability", "large", i), liability.large...)
     end
   end
   in_tasks(fill_rows!, years, ntasks)

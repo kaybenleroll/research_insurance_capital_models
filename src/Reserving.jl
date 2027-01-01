@@ -335,7 +335,8 @@ end
 
 # Calendar year => claims inflation rate, from a file with the header
 # `calendar_year,rate`. A cell that is not a number, a repeated year, and a rate
-# that is not finite or is -1 or less are refused, naming the file and line.
+# that is not finite or is -1 or less, and a file with no rate below the
+# header are refused, naming the file and line.
 # With `bytes` (the file's contents, read earlier), those are parsed and `path`
 # only names the file.
 function read_rates(path::AbstractString; bytes = nothing)::Dict{Int, Float64}
@@ -355,6 +356,7 @@ function read_rates(path::AbstractString; bytes = nothing)::Dict{Int, Float64}
       throw(ArgumentError("$path: line $ln: the rate must be a finite number above -1, got $(f[2])"))
     r[year] = rate
   end
+  isempty(r) && throw(ArgumentError("$path: there are no rates below the header"))
   r
 end
 

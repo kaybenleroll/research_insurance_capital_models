@@ -1732,6 +1732,10 @@ end
     @test refusal(() -> read_years(p)) == "$p: line 3 has 2 fields, expected 3"
     write(p, "year,a_gross,a_net\n1,5,4,3\n")
     @test refusal(() -> read_years(p)) == "$p: line 2 has 4 fields, expected 3"
+    # A header with no rows is accepted: a table of no years, as years = 0 gives
+    write(p, "year,a_gross,a_net\n")
+    y = read_years(p)
+    @test y.classes == ["a"] && size(y.gross) == (0, 1) && size(y.net) == (0, 1)
   end
 end
 
@@ -1779,6 +1783,9 @@ end
     end
     write(p, "calendar_year,rate\n2000,0.1,5\n")
     @test refusal(() -> rates(p)) == "$p: line 2 has 3 fields, expected 2"
+    for text in ("calendar_year,rate\n", "# a comment\n\ncalendar_year,rate\n\n")
+      write(p, text); @test refusal(() -> rates(p)) == "$p: there are no rates below the header"
+    end
   end
 end
 

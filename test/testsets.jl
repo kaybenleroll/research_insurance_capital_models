@@ -365,6 +365,14 @@ end
   @test CapitalModel.capital_summary(a, y; cover = false)[1].second ≈ 95.4
 end
 
+@testset "assumed_link gives the link of each link.type, with the assumptions' rho and degrees of freedom" begin
+  a = with(data_assumptions(), "link.rho" => -0.6, "link.degrees_of_freedom" => 7.5)   # neither is the file's value
+  for (type, l) in ("independent" => Independent(), "gaussian" => GaussianLink(-0.6), "t" => TLink(-0.6, 7.5),
+                    "comonotone" => Comonotone(), "countermonotone" => Countermonotone())
+    @test CapitalModel.assumed_link(with(a, "link.type" => type)) == l
+  end
+end
+
 @testset "link_spec and parse_link round-trip every link, and malformed specs are refused" begin
   a = data_assumptions()
   for l in (Independent(), Comonotone(), Countermonotone(), GaussianLink(0.25), TLink(0.3, 6))
@@ -613,6 +621,8 @@ fixture(f) = read_triangle(joinpath(@__DIR__, "fixtures", f * ".csv"))
         "tail must be a finite number of at least 1, got 0.99"
   @test refusal(() -> Triangle(tri([[50, 75, 90], [60, NaN], [56]]))) == "cell (2, 2) must be a positive number, got NaN"
   @test refusal(() -> Triangle(tri([[50, 75, 90], [60, 90], [-56]]))) == "cell (3, 1) must be a positive number, got -56.0"
+  @test refusal(() -> Triangle(tri([[50, 75, 90], [0, 90], [56]]))) == "cell (2, 1) must be a positive number, got 0.0"
+  @test refusal(() -> Triangle(tri([[50, 75, Inf], [60, 90], [56]]))) == "cell (1, 3) must be a positive number, got Inf"
   mktempdir() do d
     p = joinpath(d, "t.csv")
     write(p, "# a source\norigin_year,paid_1,paid_2,paid_3\n1,50,75,90\n2,60,90,\n# a note\n3,56,,\n")
@@ -1894,7 +1904,7 @@ end
   @test link_years(b, Countermonotone(); seed = 1).net[:, 2] == [3, 2, 1]
 end
 
-@testset "mack and Merz-Wuthrich errors refuse three origin years with a message; four years match by hand" begin
+@testset "mack and Merz-Wuthrich errors refuse three origin years with a message; four years match by hand, the oldest with a tail too" begin
   t3 = Triangle(tri([[100, 200, 300], [100, 220], [100]]))
   @test refusal(() -> mack_errors(t3)) == "the error formulas need at least four origin years, got 3"
   @test refusal(() -> merz_wuthrich_errors(t3)) == "the error formulas need at least four origin years, got 3"
@@ -1914,6 +1924,11 @@ end
   w = merz_wuthrich_errors(t4)
   @test w.by_year ≈ sqrt.([0, 6942496 / 33075, 65639596 / 180075, 23906498044 / 14586075]) rtol = 1e-10
   @test w.total ≈ sqrt(42244350544 / 14586075) rtol = 1e-10
+  # With a tail T the oldest year's error is that of its tail payment alone: the
+  # ultimate 330 T squared, times q / C = (sigma^2_3 / T^2) / 330, so 330 sigma^2_3.
+  tailed = Triangle(t4.paid; tail = 1.25)
+  @test mack_errors(tailed).by_year[1] ≈ sqrt(330 * 121 / 441) rtol = 1e-10
+  @test merz_wuthrich_errors(tailed).by_year[1] ≈ sqrt(330 * 121 / 441) rtol = 1e-10
 end
 
 # ---------------------------------------------------------------------------

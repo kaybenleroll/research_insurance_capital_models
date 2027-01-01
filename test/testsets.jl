@@ -1157,6 +1157,7 @@ run_model_usage_errors = [
   (("--without", "nope"), "unknown risk \"nope\""),
   (("--bogus",), "unknown option --bogus"),
   (("--years",), "--years needs a value"),
+  (("--years", "200", "--out", "--no-cover"), "--out needs a directory, got --no-cover"),
   (("--years", "0"), "--years must be at least 1")]
 
 # The script runs that the testsets below check are started together, each in a
@@ -1168,8 +1169,14 @@ run_out = joinpath(mktempdir(), "run")
 # (/proc takes no new file, with or without root, so the test does not rely
 # on file permissions); Linux only, as the tests always run in a Linux container.
 out_file = let p = tempname(); write(p, "not a directory\n"); p end
-out_refusals = (("run_model.jl", "--years", "200", "--out", out_file),
-                ("run_model.jl", "--years", "200", "--out", "/proc"))
+# Two more hold one output file that cannot be written, as it is a directory, and
+# the other, as an earlier run left it.
+out_blocked = [(dir = mktempdir(), blocked = b, kept = k) for (b, k) in (("years.csv", "run.toml"), ("run.toml", "years.csv"))]
+for (dir, blocked, kept) in out_blocked
+  mkdir(joinpath(dir, blocked))
+  write(joinpath(dir, kept), "an earlier run\n")
+end
+out_refusals = [("run_model.jl", "--years", "200", "--out", dir) for dir in (out_file, "/proc", first.(out_blocked)...)]
 # The other runs, each argument list written once: the testsets fetch a run by
 # the same name.
 default_run = ("run_model.jl", "--years", "200", "--seed", "1", "--out", run_out)
@@ -1288,7 +1295,7 @@ end
   @test meta["years"] == 200 && meta["seed"] == 1
 end
 
-@testset "scripts/run_model.jl refuses an --out that is a file or cannot be written, naming it, before simulating" begin
+@testset "scripts/run_model.jl refuses an --out that is a file or cannot be written, or whose years.csv or run.toml cannot be, before simulating" begin
   for call in out_refusals
     r = script_run(call...)
     @test r.status != 0
@@ -1296,6 +1303,11 @@ end
     @test isempty(r.out)          # nothing printed: no figure was worked out
   end
   @test read(out_file, String) == "not a directory\n"
+  for (dir, blocked, kept) in out_blocked
+    @test occursin(joinpath(dir, blocked), script_run("run_model.jl", "--years", "200", "--out", dir).err)
+    @test read(joinpath(dir, kept), String) == "an earlier run\n"   # not truncated
+    @test sort(readdir(dir)) == ["run.toml", "years.csv"]           # and no file left behind
+  end
 end
 
 @testset "load_run_data records the hashes of the files as loaded, not as changed afterwards" begin
@@ -1324,7 +1336,7 @@ end
   end
 end
 
-@testset "scripts/run_model.jl exits 2 with the usage and its own message for a bad link, an unknown risk or option, a missing value or --years 0" begin
+@testset "scripts/run_model.jl exits 2 with the usage and its own message for a bad link, an unknown risk or option, a missing value, --years 0 or an option as --out" begin
   for (args, message) in run_model_usage_errors
     r = script_run("run_model.jl", args...)
     @test r.status == 2
@@ -1332,6 +1344,7 @@ end
     @test occursin("run_model.jl: " * message, r.err)
     @test isempty(r.out)
   end
+  @test !ispath("--no-cover")   # the scripts run in this directory: none was made
 end
 
 @testset "run_script kills a script still running after its timeout and gives a failing status" begin

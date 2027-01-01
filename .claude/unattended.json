@@ -21,6 +21,7 @@
       "chmod -R a+rX /opt/julia-depot"
     ]
   },
+  "limits": {"PLAN_TIMEOUT_S": 9000, "PLAN_BUDGET_USD": 75},
   "merge_unprotected": true,
   "protected_paths": ["Justfile", "Containerfile"]
 }

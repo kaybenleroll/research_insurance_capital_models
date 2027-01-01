@@ -35,8 +35,10 @@ end
     @test value_at_risk([5.0], p) == 5.0
     @test tail_value_at_risk([5.0], p) == 5.0
   end
-  for p in (0, 1, 1 - 1e-12)
-    @test_throws ArgumentError tail_value_at_risk(twenty_net_totals, p)
+  for (p, msg) in (0 => "p must lie strictly between 0 and 1, got 0",
+                   1 => "p must lie strictly between 0 and 1, got 1",
+                   1 - 1e-12 => "p = $(1 - 1e-12) leaves no year in the tail of 20")
+    @test refusal(() -> tail_value_at_risk(twenty_net_totals, p)) == msg
   end
 end
 
@@ -84,7 +86,7 @@ end
     @test r.net == [4.0 3.0 8.0; 5.0 2.0 7.0]
     bad = joinpath(d, "bad.csv")
     write(bad, "year,a_gross,b_net\n1,5,4\n")
-    @test_throws ArgumentError read_years(bad)
+    @test refusal(() -> read_years(bad)) == "$bad: columns 2 and 3 must name the same class"
   end
 end
 
@@ -103,8 +105,8 @@ end
   @test [recovery(Layer(10, 5), x) for x in (3, 10, 12, 15, 100)] == [0, 0, 2, 5, 5]
   @test recovery(Layer(30.5, 40), 50.25) ≈ 19.75
   @test recovery(Layer(0, Inf), 12) == 12
-  @test_throws ArgumentError Layer(-1, 40)
-  @test_throws ArgumentError Layer(30, -1)
+  @test refusal(() -> Layer(-1, 40)) == "retention must be at least 0, got -1"
+  @test refusal(() -> Layer(30, -1)) == "limit must be at least 0, got -1"
 end
 
 @testset "gross less net is the layer's recovery on the catastrophes; TVaR, capital, margins match table" begin
@@ -144,11 +146,11 @@ end
   @test link_scores(Independent(), 100; seed = 3) != link_scores(Independent(), 100; seed = 4)
   @test link_scores(GaussianLink(0), 100; seed = 3) == link_scores(Independent(), 100; seed = 3)
   @test all(isfinite, link_scores(TLink(0.5, 2.5), 1000; seed = 1))
-  @test_throws ArgumentError GaussianLink(1.5)
-  @test_throws ArgumentError TLink(2, 5)
-  @test_throws ArgumentError TLink(0.5, 0)
-  @test_throws ArgumentError TLink(0.5, Inf)
-  @test_throws ArgumentError TLink(0.5, 0.05)
+  @test refusal(() -> GaussianLink(1.5)) == "rho must lie between -1 and 1, got 1.5"
+  @test refusal(() -> TLink(2, 5)) == "rho must lie between -1 and 1, got 2"
+  @test refusal(() -> TLink(0.5, 0)) == "df must be finite and at least 0.1, got 0"
+  @test refusal(() -> TLink(0.5, Inf)) == "df must be finite and at least 0.1, got Inf"
+  @test refusal(() -> TLink(0.5, 0.05)) == "df must be finite and at least 0.1, got 0.05"
   @test TLink(0.5, 0.1) isa TLink
   # Section 7.2 table: both beyond their own 1 in 100
   n = 1_000_000
@@ -192,8 +194,8 @@ end
   z = link_years(d, Comonotone(); seed = 1)
   @test z.gross[:, 2] == [10, 20, 30] && z.net[:, 2] == [30, 20, 10]
   @test link_years(Years(["a", "b"], ones(3, 2), ones(3, 2)), Independent(); seed = 1) isa Years
-  @test_throws ArgumentError link_years(Years(["a"], ones(3, 1), ones(3, 1)), Independent(); seed = 1)
-  @test_throws ArgumentError link_years(Years(["a", "b", "c"], ones(3, 3), ones(3, 3)), Independent(); seed = 1)
+  @test refusal(() -> link_years(Years(["a"], ones(3, 1), ones(3, 1)), Independent(); seed = 1)) == "link_years needs exactly two classes, got 1"
+  @test refusal(() -> link_years(Years(["a", "b", "c"], ones(3, 3), ones(3, 3)), Independent(); seed = 1)) == "link_years needs exactly two classes, got 3"
 end
 
 @testset "link_years gives table capital for comonotone and countermonotone, repeats by seed, keeps class 1" begin
@@ -267,8 +269,8 @@ end
   @test x[1:100, :] == h(simulate_losses(a; years = 100, seed = 4, ntasks = 3))
   @test x != h(simulate_losses(a; years = 300, seed = 5))
   @test size(simulate_losses(a; years = 2, seed = 1, ntasks = 5).large) == (2, 2)
-  @test_throws ArgumentError simulate_losses(a; years = 10, seed = 1, ntasks = 0)
-  @test_throws ArgumentError simulate_losses(a; years = -1, seed = 1)
+  @test refusal(() -> simulate_losses(a; years = 10, seed = 1, ntasks = 0)) == "ntasks must be at least 1, got 0"
+  @test refusal(() -> simulate_losses(a; years = -1, seed = 1)) == "years must be at least 0, got -1"
 end
 
 @testset "zero loss parameters give zero losses, or the mean at zero cv" begin
@@ -366,8 +368,15 @@ end
   end
   @test CapitalModel.parse_link("t:0.3:6") == TLink(0.3, 6)
   @test CapitalModel.link_spec(CapitalModel.assumed_link(a)) == "gaussian:0.25"
-  for bad in ("", "gauss:0.2", "gaussian", "gaussian:x", "t:0.3", "gaussian:1.5", "independent:1")
-    @test_throws ArgumentError CapitalModel.parse_link(bad)
+  unknown = "use independent, gaussian:RHO, t:RHO:DF, comonotone or countermonotone"
+  for (bad, msg) in ("" => "unknown link : $unknown",
+                     "gauss:0.2" => "unknown link gauss:0.2: $unknown",
+                     "gaussian" => "unknown link gaussian: $unknown",
+                     "gaussian:x" => "link gaussian:x: x is not a number",
+                     "t:0.3" => "unknown link t:0.3: $unknown",
+                     "gaussian:1.5" => "rho must lie between -1 and 1, got 1.5",
+                     "independent:1" => "unknown link independent:1: $unknown")
+    @test refusal(() -> CapitalModel.parse_link(bad)) == msg
   end
 end
 
@@ -386,9 +395,9 @@ end
 end
 
 @testset "Years is checked when built" begin
-  @test_throws ArgumentError Years(["a"], ones(2, 1), ones(3, 1))
-  @test_throws ArgumentError Years(["a", "b"], ones(2, 1), ones(2, 1))
-  @test_throws ArgumentError Years(["a"], ones(2, 2), ones(2, 2))
+  @test refusal(() -> Years(["a"], ones(2, 1), ones(3, 1))) == "gross is (2, 1) but net is (3, 1)"
+  @test refusal(() -> Years(["a", "b"], ones(2, 1), ones(2, 1))) == "2 class names for 1 columns"
+  @test refusal(() -> Years(["a"], ones(2, 2), ones(2, 2))) == "1 class names for 2 columns"
   y = Years(SubString.(["a", "b"], 1), [1 2; 3 4], [1 1; 2 2])
   @test y.classes == ["a", "b"]
   @test y.gross isa Matrix{Float64}
@@ -401,9 +410,9 @@ end
   @test near(seed_range(10, [2.0, 4.0]), (-7.969, 27.969), prevfloat(0.001))
   @test seed_range(7, [3.0, 3.0, 3.0]) == (7.0, 7.0)
   @test seed_range(100, 1:10) isa Tuple{Float64, Float64}
-  @test_throws ArgumentError seed_range(1, [1.0])
-  @test_throws ArgumentError seed_range(1, Float64[])
-  @test_throws ArgumentError seed_range(1, [1.0, 2.0]; level = 1)
+  @test refusal(() -> seed_range(1, [1.0])) == "need at least two values, got 1"
+  @test refusal(() -> seed_range(1, Float64[])) == "need at least two values, got 0"
+  @test refusal(() -> seed_range(1, [1.0, 2.0]; level = 1)) == "level must lie strictly between 0 and 1, got 1"
 end
 
 @testset "simulation_range equals seed_range over runs from consecutive seeds and repeats; one batch refused" begin
@@ -426,8 +435,8 @@ end
   @test var_band(10_000, 0.995) == 9937:9964
   @test var_band(20, 0.9) == 16:20
   @test var_band(5, 0.995) == 5:5
-  @test_throws ArgumentError var_band(10, 1)
-  @test_throws ArgumentError var_band(0, 0.5)
+  @test refusal(() -> var_band(10, 1)) == "p must lie strictly between 0 and 1, got 1"
+  @test refusal(() -> var_band(0, 0.5)) == "need at least one value"
   @test allocate_var(twenty_years.net, 0.9; ranks = 17:19) ≈ [106 * 207 / 329, 106 * 122 / 329]
   @test allocate_var(twenty_years.net, 0.9) ≈ [106 * 316 / 558, 106 * 242 / 558]
   @test sum(allocate_var(twenty_years.net, 0.9)) ≈ 106
@@ -435,14 +444,14 @@ end
   for x in (m, m[[1, 3, 2, 4], :]), r in (2:2, 3:3)
     @test allocate_var(x, 0.5; ranks = r) ≈ [2, 2]
   end
-  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 0:3)
-  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 19:21)
-  @test_throws ArgumentError allocate_var(twenty_years.net, 0.9; ranks = 5:4)
-  @test_throws ArgumentError allocate_var(zeros(4, 2), 0.5)
+  @test refusal(() -> allocate_var(twenty_years.net, 0.9; ranks = 0:3)) == "ranks must be a non-empty range within 1:20, got 0:3"
+  @test refusal(() -> allocate_var(twenty_years.net, 0.9; ranks = 19:21)) == "ranks must be a non-empty range within 1:20, got 19:21"
+  @test refusal(() -> allocate_var(twenty_years.net, 0.9; ranks = 5:4)) == "ranks must be a non-empty range within 1:20, got 5:4"
+  @test refusal(() -> allocate_var(zeros(4, 2), 0.5)) == "the band's average total is zero, so it cannot be scaled to the VaR"
   k = allocated_var_capital(twenty_years.net, [50.0, 40.0], 0.9)
   @test k ≈ [106 * 316 / 558 - 50, 106 * 242 / 558 - 40]
   @test sum(k) ≈ required_capital(twenty_net_totals, 90, 0.9; measure = :var)
-  @test_throws ArgumentError allocated_var_capital(twenty_years.net, [50.0], 0.9)
+  @test refusal(() -> allocated_var_capital(twenty_years.net, [50.0], 0.9)) == "need one premium per class"
 end
 
 # Link first, then inflate: in runs of `n` years from `seed`, for each (link,
@@ -478,8 +487,8 @@ end
         inflation_factors(a; years = 300, seed = 4, ntasks = 7)
   @test inflation_factors(a; years = 300, seed = 4) != inflation_factors(a; years = 300, seed = 5)
   @test isempty(inflation_factors(a; years = 0, seed = 1))
-  @test_throws ArgumentError inflation_factors(a; years = -1, seed = 1)
-  @test_throws ArgumentError inflation_factors(a; years = 10, seed = 1, ntasks = 0)
+  @test refusal(() -> inflation_factors(a; years = -1, seed = 1)) == "years must be at least 0, got -1"
+  @test refusal(() -> inflation_factors(a; years = 10, seed = 1, ntasks = 0)) == "ntasks must be at least 1, got 0"
   # Link first, then inflate, at every link
   n = 2000
   s = simulate_losses(a; years = n, seed = 2)
@@ -713,7 +722,7 @@ end
   k = Dict(CapitalModel.capital_summary(a, Years(vcat(names, "y"), q, q)))
   @test sum(k["allocated_tvar995_" * c] for c in vcat(names, "y")) ≈ k["required_capital_tvar995"]
   @test k["allocated_tvar995_y"] ≈ 20 && k["allocated_var995_y"] ≈ 19.9
-  @test_throws ArgumentError CapitalModel.capital_summary(a, Years(["property", "property"], w[:, 1:2], w[:, 1:2]))
+  @test refusal(() -> CapitalModel.capital_summary(a, Years(["property", "property"], w[:, 1:2], w[:, 1:2]))) == "column names must differ, got property, property"
 end
 
 @testset "reserve risk in the model" begin
@@ -742,7 +751,7 @@ end
     y5 = with(a, "economy.yield" => 0.05)
     @test value_payments(y5, [1.0, 1.0]) ≈ (1.03 / 1.05)^0.5 + (1.03 / 1.05)^1.5
     @test value_payments(y5, L) < sum(L) - 1
-    @test_throws ArgumentError value_payments(a, P; surprise = -1)
+    @test refusal(() -> value_payments(a, P; surprise = -1)) == "surprise must be above -1, got -1"
   end
   @testset "two reserve columns follow the classes, gross equal to net" begin
     # Two more columns, after the classes; no cover on old claims
@@ -835,7 +844,7 @@ end
     @test value_payments(a, [0.0, 0.0, 1.0]; yield_change = -1.0) ≈ (1.03 / 1.02)^1.5
     @test value_payments(a, L; yield_change = 0.0) == value_payments(a, L)
     @test value_payments(a, L; surprise = 0.04, yield_change = 0) == value_payments(a, L; surprise = 0.04)
-    @test_throws ArgumentError value_payments(a, L; yield_change = -103.0)
+    @test refusal(() -> value_payments(a, L; yield_change = -103.0)) == "the yield after a change of -103.0 points must be above -100%, got -100.0%"
   end
   @testset "surprise inflation of 4% costs the bonds 9.6 and gives the reserves 0.17 and 2.04" begin
     # Section 6.5: 4% surprise inflation lifts yields 2 points; the bonds lose 9.6
@@ -856,7 +865,7 @@ end
     @test CapitalModel.yield_changes(a, f; years = n, seed = 2) ≈ 50 .* (f .- 1) .+ u
     @test CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 1) ==
           CapitalModel.yield_changes(a, f[1:300]; years = 300, seed = 2, ntasks = 7)
-    @test_throws ArgumentError CapitalModel.yield_changes(a, f; years = 10, seed = 2)
+    @test refusal(() -> CapitalModel.yield_changes(a, f; years = 10, seed = 2)) == "need one inflation factor per year (10), got 4000"
   end
   @testset "two market columns follow the reserves, the assets column the bond loss" begin
     # Two more columns after the reserves; gross equals net
@@ -904,7 +913,7 @@ end
     # The stressed probability applies at a catastrophe loss of 70, and not at 69
     @test dl(fail(0.0, 1.0), [70.0, 69.0], [40.0, 39.0]) == [20, 0]
     @test dl(fail(1.0, 0.0), [70.0, 69.0], [40.0, 39.0]) == [0, 19.5]
-    @test_throws ArgumentError dl(a, [70.0], [40.0, 1.0])
+    @test refusal(() -> dl(a, [70.0], [40.0, 1.0])) == "need one recovery per year (1), got 2"
   end
   @testset "each year fails on its own draw, however the work is split" begin
     # Each year fails on its own draw, however the work is split
@@ -955,8 +964,8 @@ end
     # Half of all failures cost less than 3, and one in twenty more than 15
     d = CapitalModel.operational_cost(a)
     @test quantile(d, 0.5) ≈ 3 && quantile(d, 0.95) ≈ 15
-    @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.severe_cost" => 3))
-    @test_throws ArgumentError CapitalModel.operational_cost(with(a, "operational.typical_cost" => 0))
+    @test refusal(() -> CapitalModel.operational_cost(with(a, "operational.severe_cost" => 3))) == "assumptions: operational.severe_cost (3.0) must be above operational.typical_cost (3.0)"
+    @test refusal(() -> CapitalModel.operational_cost(with(a, "operational.typical_cost" => 0))) == "assumptions: operational.typical_cost must be above 0, got 0.0"
   end
   @testset "with the multiplier at 1 the VaR is about 15.5 and the mean as the formula" begin
     # With the multiplier at 1: about 15.5 at 1 in 200 (section 6.7)
@@ -1726,6 +1735,21 @@ end
   end
 end
 
+@testset "load_assumptions on malformed TOML throws a ParserError naming the file" begin
+  p = joinpath(mktempdir(), "bad.toml")
+  write(p, "[[assumption]]\nid = \n")
+  # The file path (TOML.parsefile) and the bytes path (TOML.Parser, as load_run_data uses it)
+  for load in (() -> load_assumptions(p), () -> load_assumptions(p; bytes = read(p)))
+    e = try
+      load()
+    catch err
+      err
+    end
+    @test e isa TOML.ParserError
+    @test occursin(p, sprint(showerror, e))
+  end
+end
+
 @testset "read_years refuses a bad layout" begin
   mktempdir() do d
     p = joinpath(d, "y.csv")
@@ -2225,7 +2249,7 @@ end
   net2 = [60.0 5.0; 80.0 6.0; 150.0 7.0]
   @test M.apply_cover!(net2, l, ["property", "liability"], cats[:, [2, 1]]) == [0.0, 20.0, 40.0]
   @test net2 == [60.0 5.0; 60.0 6.0; 110.0 7.0]
-  @test_throws ArgumentError M.apply_cover!(copy(net), l, ["liability", "x"], cats)
+  @test refusal(() -> M.apply_cover!(copy(net), l, ["liability", "x"], cats)) == "no column named property in liability, x"
 end
 
 @testset "run_model steps: inflate_new_business! raises gross and net by the carried excess, found by name" begin

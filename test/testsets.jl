@@ -169,9 +169,9 @@ end
   r = CapitalModel.seeded_rng(11)
   for df in (5.0, 2.5, 0.6)
     x = [CapitalModel.rand_chisq(r, df) for _ in 1:200_000]
-    m = sum(x) / length(x)
-    @test abs(m - df) < 0.03 * df
-    @test abs(sum((x .- m) .^ 2) / length(x) - 2df) < 0.1 * df
+    mu = m(x)
+    @test abs(mu - df) < 0.03 * df
+    @test abs(sum((x .- mu) .^ 2) / length(x) - 2df) < 0.1 * df
   end
 end
 
@@ -500,7 +500,7 @@ end
   @test d.gross != run_model(a; years = n, seed = 2, without = ["inflation"]).gross
   @test run_model(a; years = n, seed = 2, without = ["inflation"]).gross[:, 1] ==
         s.attritional[:, 1] .+ s.large[:, 1] .+ s.catastrophe[:, 1]
-  @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+  @test same_in_one_task_or_seven(a)
   # With no spread every factor is 1 and nothing moves
   b = with(a, "economy.inflation.cv" => 0.0)
   @test all(==(1), inflation_factors(b; years = 100, seed = 1))
@@ -763,13 +763,10 @@ end
     off = run_model(a; years = n, seed = 2, without = ["reserve"])
     @test !any(startswith("reserve"), off.classes) && !("market_reserves" in off.classes)
     @test off.classes == filter(c -> !startswith(c, "reserve") && c != "market_reserves", on.classes)
-    for (j, c) in enumerate(off.classes)
-      k = findfirst(==(c), on.classes)
-      @test on.gross[:, k] == off.gross[:, j] && on.net[:, k] == off.net[:, j]
-    end
+    @test same_columns(off, on)
   end
   @testset "the run is the same in one task or seven" begin
-    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test same_in_one_task_or_seven(a)
   end
   @testset "without inflation each reserve column is the bootstrap's one-year loss, linked by rank" begin
     # Without inflation, each column is the bootstrap's one-year loss, linked
@@ -831,7 +828,7 @@ end
   f = inflation_factors(a; years = n, seed = 2)
   q = with(a, "market.yield_sd" => 0.0)
   on = run_model(a; years = n, seed = 2)
-  j = findfirst(==("market_assets"), on.classes)
+  j = column(on, "market_assets")
   @testset "assets less the opening reserves are the own funds" begin
     # Assets less the two opening reserves are own funds
     @test abs(a["market.assets"] - sum(P) - sum(L) - a["own_funds"]) < 0.01
@@ -887,15 +884,11 @@ end
                       (["reserve"], ["reserve_property", "reserve_liability", "market_reserves"]))
       off = run_model(a; years = n, seed = 2, without = w)
       @test off.classes == filter(c -> !(c in gone), on.classes)
-      for (k, c) in enumerate(off.classes)
-        i = findfirst(==(c), on.classes)
-        @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
-      end
+      @test same_columns(off, on)
     end
   end
   @testset "the run is the same in one task or seven, and without takes market" begin
-    p = run_model(a; years = 300, seed = 2, ntasks = 1)
-    @test p.net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test same_in_one_task_or_seven(a)
     @test CapitalModel.check_without(["inflation", "reserve", "market"]) === nothing
   end
 end
@@ -930,7 +923,7 @@ end
     s = simulate_losses(a; years = 4000, seed = 2)
     r = recovery.(Layer(30, 40), s.catastrophe[:, 1])
     y = run_model(fail(1.0, 1.0); years = 4000, seed = 2)
-    j = findfirst(==("default"), y.classes)
+    j = column(y, "default")
     @test j !== nothing && all(==(0), y.gross[:, j])
     @test y.net[:, j] ≈ r ./ 2
     # With --no-cover the column is zero
@@ -941,16 +934,14 @@ end
     on = run_model(a; years = 4000, seed = 2)
     off = run_model(a; years = 4000, seed = 2, without = ["default"])
     @test off.classes == filter(!=("default"), on.classes)
-    for (k, c) in enumerate(off.classes)
-      i = findfirst(==(c), on.classes)
-      @test on.gross[:, i] == off.gross[:, k] && on.net[:, i] == off.net[:, k]
-    end
-    col(z) = z.net[:, findfirst(==("default"), z.classes)]
+    @test same_columns(off, on)
+    # The column is looked up in each run: the risks switched off move it
+    default_of(z) = z.net[:, column(z, "default")]
     for w in (["inflation"], ["inflation", "reserve", "market"])
-      @test col(run_model(a; years = 4000, seed = 2, without = w)) == col(on)
+      @test default_of(run_model(a; years = 4000, seed = 2, without = w)) == default_of(on)
     end
-    @test col(run_model(a; years = 4000, seed = 2, link = Comonotone())) == col(on)
-    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test default_of(run_model(a; years = 4000, seed = 2, link = Comonotone())) == default_of(on)
+    @test same_in_one_task_or_seven(a)
   end
 end
 
@@ -989,7 +980,7 @@ end
   end
   @testset "in the model the last column, gross equal to net and never below 0" begin
     # In the model: the last column, gross equal to net, never below 0
-    j = findfirst(==("operational"), on.classes)
+    j = column(on, "operational")
     @test on.classes == ["property", "liability", "reserve_property", "reserve_liability",
                          "market_assets", "market_reserves", "default", "operational"]
     @test on.gross[:, j] == on.net[:, j] && minimum(on.net[:, j]) == 0
@@ -1000,8 +991,8 @@ end
     # Switched off: no column, and the others unchanged
     off = run_model(a; years = 4000, seed = 2, without = ["operational"])
     @test off.classes == on.classes[1:(end - 1)]
-    @test on.gross[:, 1:(end - 1)] == off.gross && on.net[:, 1:(end - 1)] == off.net
-    @test run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+    @test same_columns(off, on)
+    @test same_in_one_task_or_seven(a)
     @test CapitalModel.check_without(CapitalModel.RISKS) === nothing
   end
 end
@@ -1073,7 +1064,7 @@ end
   # The opening reserve is discounted as the rows are, so each column's mean is about 0
   y = run_model(b; years = 20_000, seed = 2, without = ["inflation", "market"])
   for c in ("reserve_property", "reserve_liability")
-    @test abs(m(y.net[:, findfirst(==(c), y.classes)])) < 0.25
+    @test abs(m(y.net[:, column(y, c)])) < 0.25
   end
 end
 
@@ -1082,12 +1073,12 @@ end
   b = with(a, "credit.default_probability" => 0.3, "credit.default_probability_stressed" => 1.0)
   n = 4000
   y = run_model(b; years = n, seed = 2, without = ["inflation"])
-  col(c) = y.net[:, findfirst(==(c), y.classes)]
+  net_of(c) = y.net[:, column(y, c)]
   # The run passes the year's catastrophe loss and recovery to default_losses
   s = simulate_losses(b; years = n, seed = 2)
   rec = recovery.(Layer(30, 40), s.catastrophe[:, 1])
   @test count(>=(70), s.catastrophe[:, 1]) > 0
-  @test col("default") == CapitalModel.default_losses(b, s.catastrophe[:, 1], rec; seed = 2)
+  @test net_of("default") == CapitalModel.default_losses(b, s.catastrophe[:, 1], rec; seed = 2)
   # market_reserves: the change in value, when the yield moves, of the rows linked to each year
   r = load_reserves(b)
   dy = CapitalModel.yield_changes(b, nothing; years = n, seed = 2)
@@ -1095,7 +1086,7 @@ end
   for (name, t) in (("property", r.property), ("liability", r.liability))
     rows = simulate_reserve(t; years = n, seed = 2, name = name)
     v = [value_payments(b, view(rows, i, :)) for i in 1:n]
-    res = col("reserve_" * name)
+    res = net_of("reserve_" * name)
     opening = value_payments(b, CapitalModel.expected_payments(t))
     @test isapprox(sort(res), sort(v) .- opening; atol = 1e-9)
     # Sorted, the column and the rows' values pair each year with its row
@@ -1106,16 +1097,15 @@ end
       want[i] += value_payments(b, row; yield_change = dy[i]) - value_payments(b, row)
     end
   end
-  @test all(isapprox.(col("market_reserves"), want; atol = 1e-9))
+  @test all(isapprox.(net_of("market_reserves"), want; atol = 1e-9))
 end
 
 @testset "reserve columns follow their own links: rho 1 matches property ranks, rho 0 leaves liability near 0" begin
   a = data_assumptions()
   b = with(a, "link.reserve_property.rho" => 1.0, "link.reserve_liability.rho" => 0.0)
   y = run_model(b; years = 4000, seed = 2, without = ["inflation"])
-  col(c) = findfirst(==(c), y.classes)
-  @test rk(y.net[:, col("reserve_property")]) == rk(y.gross[:, col("property")])
-  @test abs(cor(rk(y.net[:, col("reserve_liability")]), rk(y.gross[:, col("liability")]))) < 0.06
+  @test rk(y.net[:, column(y, "reserve_property")]) == rk(y.gross[:, column(y, "property")])
+  @test abs(cor(rk(y.net[:, column(y, "reserve_liability")]), rk(y.gross[:, column(y, "liability")]))) < 0.06
 end
 
 # Run a script of the repository in a new Julia process, with the repository's
@@ -1486,13 +1476,13 @@ end
   same = run_model(a; years = 300, seed = 4, reserves = r)
   @test same.gross == base.gross && same.net == base.net
   other = run_model(a; years = 300, seed = 4, reserves = q)
-  col(y, c) = y.gross[:, findfirst(==(c), y.classes)]
+  gross_of(y, c) = y.gross[:, column(y, c)]
   # New business is inflated over the triangles' payment patterns
-  @test col(other, "property") != col(base, "property")
-  @test col(other, "liability") != col(base, "liability")
+  @test gross_of(other, "property") != gross_of(base, "property")
+  @test gross_of(other, "liability") != gross_of(base, "liability")
   # The reserve columns are the triangles' one-year losses
-  @test col(other, "reserve_property") != col(base, "reserve_property")
-  @test col(other, "reserve_liability") != col(base, "reserve_liability")
+  @test gross_of(other, "reserve_property") != gross_of(base, "reserve_property")
+  @test gross_of(other, "reserve_liability") != gross_of(base, "reserve_liability")
   # With inflation and market risk off, each reserve column is the bootstrap's
   # rows of the triangles given, valued, less the opening value, in linked order
   for (given, rs) in (("as loaded", r), ("raised", q))
@@ -1500,7 +1490,7 @@ end
     for (name, t) in (("property", rs.property), ("liability", rs.liability))
       rows = simulate_reserve(t; years = 300, seed = 4, name = name)
       opening = value_payments(a, CapitalModel.expected_payments(t))
-      @test isapprox(sort(col(unlinked, "reserve_" * name)),
+      @test isapprox(sort(gross_of(unlinked, "reserve_" * name)),
                      sort([value_payments(a, rows[i, :]) - opening for i in 1:300]); atol = 1e-9)
     end
   end
@@ -1591,13 +1581,13 @@ end
     p = joinpath(d, "t.csv")
     write(p, "origin_year,paid_1,paid_2,paid_3\n2000,50,75,90\n2001,60,90,\n2002,56,,\n")
     t = read_triangle(p)
-    rates(last_year) = Dict(y => 0.02 for y in 1995:last_year)
-    u = CapitalModel.restate(t, rates(2002))
+    rates_to(last_year) = Dict(y => 0.02 for y in 1995:last_year)
+    u = CapitalModel.restate(t, rates_to(2002))
     @test u.latest_origin_year == 2002 && u.tail == t.tail
     for s in (t, u)
-      @test refusal(() -> CapitalModel.restate(s, rates(2001))) ==
+      @test refusal(() -> CapitalModel.restate(s, rates_to(2001))) ==
             "the rates end in calendar year 2001, but the triangle's latest origin year is 2002"
-      @test refusal(() -> CapitalModel.restate(s, rates(2003))) ==
+      @test refusal(() -> CapitalModel.restate(s, rates_to(2003))) ==
             "the rates end in calendar year 2003, but the triangle's latest origin year is 2002"
     end
     # A triangle built from a matrix has no origin year: the rates' last year is taken
@@ -1971,7 +1961,7 @@ end
 @testset "check_entry returns the id of a good entry; missing, mistyped, repeated, unknown fields are refused" begin
   list = TOML.parsefile(ASSUMPTIONS_FILE)["assumption"]
   good = list[1]                                     # own_funds
-  plan = only(filter(e -> e["id"] == "plan.property.loss_ratio", list))
+  plan = entry(list, "plan.property.loss_ratio")
   ce(e, taken = String[]) = CapitalModel.check_entry(e, 4, taken, "f.toml")
   with_field(e, f, v) = merge(e, Dict(f => v))
   without(e, f) = (local c = copy(e); delete!(c, f); c)
@@ -2131,10 +2121,10 @@ end
   p, m = said(e -> (e[3]["unit"] = 1; e[3]["value"] = true))
   @test m == "$p: premium.liability.gross: unit must be text"
   # A fault in an entry comes before a missing id
-  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "loss.property.attritional.mean", e))["value"] = -7))
+  p, m = said(e -> (deleteat!(e, 1); entry(e, "loss.property.attritional.mean")["value"] = -7))
   @test m == "$p: loss.property.attritional.mean: value must be a number of at least 0, got -7"
   # Missing ids come before the operational costs
-  p, m = said(e -> (deleteat!(e, 1); only(filter(x -> x["id"] == "operational.typical_cost", e))["value"] = 0))
+  p, m = said(e -> (deleteat!(e, 1); entry(e, "operational.typical_cost")["value"] = 0))
   @test m == "$p: id own_funds is missing"
 end
 
@@ -2196,9 +2186,7 @@ end
   @test s["var995"] == value_at_risk(total, M.CONFIDENCE)
   @test s["tvar995"] == tail_value_at_risk(total, M.CONFIDENCE)
   # The discount multiplier: (1 + expected inflation) / (1 + yield)
-  b = deepcopy(a)
-  b.entries["economy.expected_inflation"]["value"] = 0.03
-  b.entries["economy.yield"]["value"] = 0.05
+  b = with(a, "economy.expected_inflation" => 0.03, "economy.yield" => 0.05)
   @test M.discount_multiplier(b) == 1.03 / 1.05
   @test M.discount_multiplier(b, 0.07) == 1.03 / 1.07
   @test M.moved_multiplier(b, 2.0) == M.discount_multiplier(b, 0.05 + 2.0 / 100)

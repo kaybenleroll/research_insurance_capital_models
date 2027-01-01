@@ -309,17 +309,19 @@ Mack's bias adjustment and after subtracting their mean, and refits the
 factors. The paper's steps do not say to subtract the mean, but without it
 the average result on the Taylor-Ashe data is about 0.3% of the reserve
 instead of zero. It then draws next year's cumulative amounts, and the tail
-payment, from gamma distributions with Mack's mean and variance. Last, it adds
-that new diagonal to the original triangle, not the resampled one, refits
-and projects. A row holds next year's payments and then the re-estimated
-payments of each later year. Its total less the opening reserve is that
-simulated year's one-year loss. `simulate_ultimate` runs the same
+payment, from gamma distributions with Mack's mean and variance. If a
+resampled factor is negative, the mean of the next cumulative amount would be
+negative too; it is treated as zero, so that amount is 0 and no draw is made.
+Last, it adds that new diagonal to the original triangle, not the resampled
+one, refits and projects. A row holds next year's payments and then the
+re-estimated payments of each later year. Its total less the opening reserve
+is that simulated year's one-year loss. `simulate_ultimate` runs the same
 simulation to the end and gives each simulated year's total future payments.
 Each (seed, class, simulated year) has its own generator, so results are the
 same on any number of threads. With 400,000 simulations, on both published
 triangles and both of ours, the standard deviations are within 1% of the
-Merz-Wüthrich and Mack totals. The Taylor-Ashe one-year 99.5% VaR is within
-2% of the published 4,867,412.
+Merz-Wüthrich and Mack totals. The Taylor-Ashe one-year 99.5% VaR is within 2%
+of the published 4,867,412.
 
 **The tail** has no estimation error, because nothing was estimated: the
 liability factor of 1.01 is a judgement, not a fit. Its payment still varies,

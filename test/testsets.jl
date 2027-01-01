@@ -3,9 +3,8 @@
 # one block.
 #
 # The file is kept whole, not split by area (issue #151): its length matters for
-# maintainability only, while a split would mean a whole-file diff, care over
-# the top-level names the testsets share and the include order of the parts, and
-# the acceptance checks of other issues that read this file by name.
+# maintainability only, while a split would mean a whole-file diff and care over
+# the top-level names the testsets share and the include order of the parts.
 
 @testset "the twenty years give the hand-computed VaR, TVaR, capital and allocation at 90%" begin
   @test twenty_years.classes == ["property", "liability"]
@@ -1232,7 +1231,7 @@ function shows_library_run(r, dir, a; kw...)
   @test back.classes == ref.classes
   @test back.gross == ref.gross
   @test back.net == ref.net
-  @test [parse(Int, split(l, ',')[1]) for l in readlines(file)[2:end]] == 1:size(ref.net, 1)
+  @test [parse(Int, split(l, ',')[1]) for l in readlines(file)[2:end]] == 1:kw[:years]
 end
 
 @testset "scripts/run_model.jl prints summary lines, writes years.csv and run.toml with hashes; bad usage exits 2" begin

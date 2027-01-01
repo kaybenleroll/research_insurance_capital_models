@@ -1765,6 +1765,11 @@ end
     @test refusal(() -> read_triangle(p)) == "$p: line 1: the header must start with origin_year"
     write(p, "# a comment\n\nyear,paid_1,paid_2\n2000,1,2\n2001,1,\n")
     @test refusal(() -> read_triangle(p)) == "$p: line 3: the header must start with origin_year"
+    # Columns are read by position, so column k + 1 must be named paid_k
+    write(p, "origin_year,incurred_1,incurred_2\n2000,1,2\n2001,1,\n")
+    @test refusal(() -> read_triangle(p)) == "$p: line 1: column 2 of the header must be paid_1, got \"incurred_1\""
+    write(p, "# a comment\n\norigin_year,paid_2,paid_1\n2000,1,2\n2001,1,\n")
+    @test refusal(() -> read_triangle(p)) == "$p: line 3: column 2 of the header must be paid_1, got \"paid_2\""
     for text in ("", "# a comment\n")
       write(p, text); @test refusal(() -> rates(p)) == "$p: the header must be calendar_year,rate"
     end

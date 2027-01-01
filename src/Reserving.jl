@@ -49,7 +49,8 @@ check_tail(tail::Real) = (isfinite(tail) && tail >= 1) ||
 """
     read_triangle(path; tail = 1.0, bytes = nothing) -> Triangle
 
-Read a table with the header `origin_year,paid_1,...,paid_n` and one row per
+Read a table whose header is exactly `origin_year,paid_1,...,paid_n` (column
+`k + 1` is named `paid_k`; another name or order is refused) and one row per
 origin year; an empty field is a cell not yet known. Lines starting with `#`,
 and empty lines, are skipped. The origin years must be whole numbers, oldest
 first, each one more than the last; the latest is kept as `latest_origin_year`.
@@ -65,6 +66,11 @@ function read_triangle(path::AbstractString; tail::Real = 1.0, bytes = nothing):
   header[1] == "origin_year" ||
     throw(ArgumentError("$path: line $(lines[1][1]): the header must start with origin_year"))
   nc = length(header) - 1
+  # Columns are read by position, so each must carry its name: column k + 1 is paid_k.
+  for k in 1:nc
+    header[k + 1] == "paid_$k" ||
+      throw(ArgumentError("$path: line $(lines[1][1]): column $(k + 1) of the header must be paid_$k, got \"$(header[k + 1])\""))
+  end
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
   years = Int[]

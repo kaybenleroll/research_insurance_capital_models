@@ -444,6 +444,9 @@ function restated(t::Triangle, rates::AbstractDict, rates_path::AbstractString,
   end
 end
 
+# load_run_data stays in this file, beside DATA_DIR, reserve_files and
+# load_reserves, which it calls (issue #143): it is about 20 lines, and moving it
+# and DATA_DIR to a file of their own would change no behaviour.
 """
     load_run_data(dir = DATA_DIR) -> (assumptions, reserves, hashes)
 

@@ -238,7 +238,8 @@ origin year (rows, oldest first) and development year (columns), with `NaN`
 where not yet known, and a tail factor of at least 1 (default 1): the growth
 from the last column to ultimate, paid in one lump the year after the last
 column. `read_triangle` reads one from a CSV file, skipping lines that start
-with `#`. Its `origin_year` column must hold consecutive whole years, oldest
+with `#`. Its header must be `origin_year,paid_1,...,paid_n`:
+columns are read by position, so another name or order is refused. Its `origin_year` column must hold consecutive whole years, oldest
 first; the latest is kept with the triangle, and an error about the file starts
 with its path. `chain_ladder` gives the development factors and each origin year's
 reserve (Appendix A.1). `mack_errors` gives Mack's standard error to ultimate

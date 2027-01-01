@@ -12,11 +12,18 @@ const TOL = 1e-9
 # key built from the value would rename the output silently when it changed.
 const CONFIDENCE = 0.995
 
+# The checks that the measures share, in this order: the level `p` strictly
+# between 0 and 1, then at least one value among the `n`.
+function check_level_and_count(p::Real, n::Integer)
+  0 < p < 1 || throw(ArgumentError("p must lie strictly between 0 and 1, got $p"))
+  n > 0 || throw(ArgumentError("need at least one value"))
+  nothing
+end
+
 # Number of years in the tail, n(1 - p), snapped to a whole number when
 # floating-point error has moved it just off one (20 * (1 - 0.9) is 1.9999999999999996).
 function tail_count(n::Integer, p::Real)
-  0 < p < 1 || throw(ArgumentError("p must lie strictly between 0 and 1, got $p"))
-  n > 0 || throw(ArgumentError("need at least one value"))
+  check_level_and_count(p, n)
   m = n * (1 - p)
   r = round(m)
   m = abs(m - r) < TOL ? r : m
@@ -29,12 +36,11 @@ end
     value_at_risk(x, p)
 
 The `ceil(n*p)`-th smallest of the `n` values in `x`, with no interpolation.
-`p` must lie strictly between 0 and 1.
+`p` must be above 0 and below 1.
 """
 function value_at_risk(x::AbstractVector{<:Real}, p::Real)
-  0 < p < 1 || throw(ArgumentError("p must lie strictly between 0 and 1, got $p"))
   n = length(x)
-  n > 0 || throw(ArgumentError("need at least one value"))
+  check_level_and_count(p, n)
   k = clamp(ceil(Int, n * p - TOL), 1, n)
   partialsort(x, k)
 end
@@ -111,8 +117,7 @@ kept within 1 to `n` (`docs/capital-models.md` section 8.4). For 100,000
 values at 0.995 it is `99457:99544`.
 """
 function var_band(n::Integer, p::Real)
-  0 < p < 1 || throw(ArgumentError("p must lie strictly between 0 and 1, got $p"))
-  n > 0 || throw(ArgumentError("need at least one value"))
+  check_level_and_count(p, n)
   h = 1.96 * sqrt(n * p * (1 - p))
   lo = clamp(ceil(Int, n * p - h - TOL), 1, n)
   hi = clamp(ceil(Int, n * p + h - TOL), 1, n)

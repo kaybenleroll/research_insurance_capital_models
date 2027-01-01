@@ -50,6 +50,24 @@ end
 # (nothing if it is accepted).
 said(f!) = (local p = changed(f!); (p, refusal(() -> load_assumptions(p))))
 
+# --- Simulated years -----------------------------------------------------------
+
+# The index of the column named `name` among the classes of `y` (a Years), or
+# nothing if there is none.
+column(y, name) = findfirst(==(name), y.classes)
+
+# Whether every column of `off`, a run with a risk switched off, equals the
+# column of the same name in `on`, gross and net.
+same_columns(off, on) = all(off.classes) do c
+  k, j = column(on, c), column(off, c)
+  k !== nothing && on.gross[:, k] == off.gross[:, j] && on.net[:, k] == off.net[:, j]
+end
+
+# Whether run_model gives the same net years in one task as in seven
+# (300 years, seed 2): the result must not depend on how the work is split.
+same_in_one_task_or_seven(a) =
+  run_model(a; years = 300, seed = 2, ntasks = 1).net == run_model(a; years = 300, seed = 2, ntasks = 7).net
+
 # --- The claims inflation file ------------------------------------------------
 
 # The calendar year => rate table that read_rates reads from the file at `p`.

@@ -42,14 +42,19 @@ struct Triangle
   end
 end
 
-# The tail factor's rule, the one place it is written.
-check_tail(tail::Real) = (isfinite(tail) && tail >= 1) ||
+# The tail factor's rule, the one place it is written: `check_tail` (so `Triangle`
+# and `read_triangle`) and the value rule of reserve.liability.tail_factor in
+# src/assumptions.jl both use it.
+possible_tail(tail::Real) = isfinite(tail) && tail >= 1
+
+check_tail(tail::Real) = possible_tail(tail) ||
   throw(ArgumentError("tail must be a finite number of at least 1, got $tail"))
 
 """
     read_triangle(path; tail = 1.0, bytes = nothing) -> Triangle
 
-Read a table with the header `origin_year,paid_1,...,paid_n` and one row per
+Read a table whose header is exactly `origin_year,paid_1,...,paid_n` (column
+`k + 1` is named `paid_k`; another name or order is refused) and one row per
 origin year; an empty field is a cell not yet known. Lines starting with `#`,
 and empty lines, are skipped. The origin years must be whole numbers, oldest
 first, each one more than the last; the latest is kept as `latest_origin_year`.
@@ -65,6 +70,11 @@ function read_triangle(path::AbstractString; tail::Real = 1.0, bytes = nothing):
   header[1] == "origin_year" ||
     throw(ArgumentError("$path: line $(lines[1][1]): the header must start with origin_year"))
   nc = length(header) - 1
+  # Columns are read by position, so each must carry its name: column k + 1 is paid_k.
+  for k in 1:nc
+    header[k + 1] == "paid_$k" ||
+      throw(ArgumentError("$path: line $(lines[1][1]): column $(k + 1) of the header must be paid_$k, got \"$(header[k + 1])\""))
+  end
   nr = length(lines) - 1
   m = fill(NaN, nr, nc)
   years = Int[]
@@ -329,7 +339,8 @@ end
 
 # Calendar year => claims inflation rate, from a file with the header
 # `calendar_year,rate`. A cell that is not a number, a repeated year, and a rate
-# that is not finite or is -1 or less are refused, naming the file and line.
+# that is not finite or is -1 or less, and a file with no rate below the
+# header are refused, naming the file and line.
 # With `bytes` (the file's contents, read earlier), those are parsed and `path`
 # only names the file.
 function read_rates(path::AbstractString; bytes = nothing)::Dict{Int, Float64}
@@ -349,6 +360,7 @@ function read_rates(path::AbstractString; bytes = nothing)::Dict{Int, Float64}
       throw(ArgumentError("$path: line $ln: the rate must be a finite number above -1, got $(f[2])"))
     r[year] = rate
   end
+  isempty(r) && throw(ArgumentError("$path: there are no rates below the header"))
   r
 end
 
@@ -432,6 +444,9 @@ function restated(t::Triangle, rates::AbstractDict, rates_path::AbstractString,
   end
 end
 
+# load_run_data stays in this file, beside DATA_DIR, reserve_files and
+# load_reserves, which it calls (issue #143): it is about 20 lines, and moving it
+# and DATA_DIR to a file of their own would change no behaviour.
 """
     load_run_data(dir = DATA_DIR) -> (assumptions, reserves, hashes)
 
@@ -482,8 +497,9 @@ end
 reserve_rng(seed, name, year) =
   keyed_rng("CapitalModel.simulate_reserve seed=$(seed) class=$(name) year=$(year)")
 
-# A gamma draw with the given mean and variance; the mean itself when the
-# variance or the mean is not positive.
+# A gamma draw with the given mean and variance. When the variance or the mean
+# is not positive, no draw is made: the mean itself is returned, except that a
+# negative mean is returned as 0 (resampled_factors can give a negative factor).
 function gamma_draw(rng, mean::Float64, var::Float64)
   (mean > 0 && var > 0) || return max(mean, 0.0)
   rand_gamma(rng, mean^2 / var) * (var / mean)

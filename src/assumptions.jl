@@ -25,11 +25,16 @@ struct ValueRule
   problem::String
 end
 
+# A real number, not a Bool, that `possible` allows: the value rules whose bound
+# a constructor also checks, so that the bound is written once, in `possible`.
+real_and(possible::Function, v) = v isa Real && !(v isa Bool) && possible(v)
+
 const AT_LEAST_0 = ValueRule(v -> real_within(v, 0, Inf; finite = true), ": value must be a number of at least 0")
-const MINUS_1_TO_1 = ValueRule(v -> real_within(v, -1, 1), " must be a number between -1 and 1")
+const MINUS_1_TO_1 = ValueRule(v -> real_and(possible_rho, v), " must be a number between -1 and 1")
 const ZERO_TO_1 = ValueRule(v -> real_within(v, 0, 1), " must be a number between 0 and 1")
-const AT_LEAST_1 = ValueRule(v -> real_within(v, 1, Inf; finite = true), " must be a finite number of at least 1")
-const AT_LEAST_0_1 = ValueRule(v -> real_within(v, 0.1, Inf; finite = true), " must be a finite number of at least 0.1")
+# possible_tail is defined in src/Reserving.jl, included later: the rule looks it up when it is used.
+const AT_LEAST_1 = ValueRule(v -> real_and(possible_tail, v), " must be a finite number of at least 1")
+const AT_LEAST_0_1 = ValueRule(v -> real_and(possible_df, v), " must be a finite number of at least 0.1")
 const ONE_OF_LINK_TYPES = ValueRule(v -> v in LINK_TYPES, " must be one of $(join(LINK_TYPES, ", "))")
 
 # Every id that data/assumptions.toml must hold, once each, and no other, with

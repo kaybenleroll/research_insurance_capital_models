@@ -26,6 +26,11 @@ using PrecompileTools: @setup_workload, @compile_workload
           fixed(v, 3)
         end
         simulation_range(a; years = 200, seed = 1, reserves = reserves)
+        # The same link specs as model_rows in scripts/compare_links.jl, copied
+        # rather than shared (issue #142): Julia compiles by type, so a changed
+        # rho or df value in the script leaves this workload effective. Only a
+        # new link type would need adding in both places, and missing it here
+        # would cost compile time alone.
         for spec in ("countermonotone", "independent", "gaussian:0.25", "t:0.25:5", "comonotone")
           z = run_model(a; years = 200, seed = 1, link = parse_link(spec), without = copy(RISKS))
           allocated_capital(z.net, net_premiums(a), 0.9)

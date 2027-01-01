@@ -16,11 +16,19 @@ struct Comonotone <: Link end
 "Countermonotone: worst year of one class beside best year of the other, and so on."
 struct Countermonotone <: Link end
 
+# The bounds of the link parameters, the one place each is written: the
+# constructors below and the value rules of link.rho, link.reserve_*.rho and
+# link.degrees_of_freedom in src/assumptions.jl use them. A df of Inf would never
+# leave the chi-square loop; below 0.1 the draw can underflow to 0 and give
+# infinite scores.
+possible_rho(rho::Real) = -1 <= rho <= 1
+possible_df(df::Real) = isfinite(df) && df >= 0.1
+
 "GaussianLink(rho): Gaussian copula with correlation parameter `rho`."
 struct GaussianLink <: Link
   rho::Float64
   function GaussianLink(rho::Real)
-    -1 <= rho <= 1 || throw(ArgumentError("rho must lie between -1 and 1, got $rho"))
+    possible_rho(rho) || throw(ArgumentError("rho must lie between -1 and 1, got $rho"))
     new(rho)
   end
 end
@@ -30,10 +38,8 @@ struct TLink <: Link
   rho::Float64
   df::Float64
   function TLink(rho::Real, df::Real)
-    -1 <= rho <= 1 || throw(ArgumentError("rho must lie between -1 and 1, got $rho"))
-    # Inf would never leave the chi-square loop; below 0.1 the draw can
-    # underflow to 0 and give infinite scores.
-    (isfinite(df) && df >= 0.1) ||
+    possible_rho(rho) || throw(ArgumentError("rho must lie between -1 and 1, got $rho"))
+    possible_df(df) ||
       throw(ArgumentError("df must be finite and at least 0.1, got $df"))
     new(rho, df)
   end

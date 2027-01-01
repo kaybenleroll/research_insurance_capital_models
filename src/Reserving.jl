@@ -42,8 +42,12 @@ struct Triangle
   end
 end
 
-# The tail factor's rule, the one place it is written.
-check_tail(tail::Real) = (isfinite(tail) && tail >= 1) ||
+# The tail factor's rule, the one place it is written: `check_tail` (so `Triangle`
+# and `read_triangle`) and the value rule of reserve.liability.tail_factor in
+# src/assumptions.jl both use it.
+possible_tail(tail::Real) = isfinite(tail) && tail >= 1
+
+check_tail(tail::Real) = possible_tail(tail) ||
   throw(ArgumentError("tail must be a finite number of at least 1, got $tail"))
 
 """

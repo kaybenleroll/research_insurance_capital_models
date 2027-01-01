@@ -7,8 +7,9 @@
 # DIR/run.toml (what is needed to repeat the run, with the SHA-256 of the
 # assumptions and of the three reserve data files), and prints one `key value`
 # line per figure, ending with a 95% range for the 99.5% VaR and TVaR from
-# 10 seeds. --out is created and checked to be writable before anything is
-# simulated, and the hashes are of the bytes the run read. Money is in GBP millions. See README.md.
+# 10 seeds. --out is created and checked to be writable, with any years.csv and
+# run.toml already in it, before anything is simulated, and the hashes are of
+# the bytes the run read. Money is in GBP millions. See README.md.
 
 using CapitalModel
 using TOML
@@ -21,7 +22,7 @@ usage: julia --project=. scripts/run_model.jl [--years N] [--seed S] [--link SPE
                (default: link.* in data/assumptions.toml)
   --no-cover   leave out the property catastrophe layer
   --without LIST  risks to leave out, separated by commas: inflation, reserve, market, default, operational
-  --out DIR    output directory (default out)"""
+  --out DIR    output directory (default out); write ./--x for a name that starts with --"""
 
 function usage_error(msg)
   println(stderr, "run_model.jl: ", msg)
@@ -58,6 +59,9 @@ function parse_args(args)
     elseif a == "--without"
       append!(o["without"], String.(split(v, ',')))
     else
+      # An option here means that DIR was left out. Taken as the directory, it
+      # would not be applied, and the run would be of the wrong case.
+      a == "--out" && startswith(v, "--") && usage_error("--out needs a directory, got $v")
       o[a[3:end]] = v
     end
     i += 2
@@ -65,14 +69,23 @@ function parse_args(args)
   o
 end
 
+# The files written in --out.
+const YEARS_FILE, META_FILE = "years.csv", "run.toml"
+
 # A bad --out must not lose a finished run, so it is made and tried before
-# anything is simulated: create it, then make and remove a file in it.
+# anything is simulated: create it, then make and remove a file in it. An
+# output file already there is opened for appending, which needs the same
+# permission as writing it but does not truncate it.
 function check_out(dir)
   try
     mkpath(dir)
     p, io = mktemp(dir; cleanup = false)
     close(io)
     rm(p)
+    for f in (YEARS_FILE, META_FILE)
+      q = joinpath(dir, f)
+      ispath(q) && close(open(q, "a"))
+    end
   catch e
     e isa Base.IOError || e isa SystemError || rethrow()
     println(stderr, "run_model.jl: --out ", dir, " is not a directory that can be written: ",
@@ -133,8 +146,8 @@ function main(args)
   check_out(o["out"])
   y = run_model(a; years = o["years"], seed = o["seed"], link = link, cover = o["cover"],
                 without = w, reserves = d.reserves)
-  write_years(joinpath(o["out"], "years.csv"), y)
-  open(io -> TOML.print(io, run_meta(o, link, w, d.hashes); sorted = true), joinpath(o["out"], "run.toml"), "w")
+  write_years(joinpath(o["out"], YEARS_FILE), y)
+  open(io -> TOML.print(io, run_meta(o, link, w, d.hashes); sorted = true), joinpath(o["out"], META_FILE), "w")
   print_summary(a, y, o, link, w, d.reserves)
 end
 

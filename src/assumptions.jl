@@ -190,18 +190,11 @@ function load_assumptions(path::AbstractString; bytes = nothing)::Assumptions
   a
 end
 
-# Expected loss of a Poisson count of claims of mean size `severity_mean`.
-compound_mean(frequency, severity_mean) = frequency * severity_mean
-
-# Expected gross loss of each class, from the loss parameters alone.
-function expected_gross_losses(a::Assumptions)::Vector{Float64}
-  p = num(a, "loss.property.attritional.mean") +
-      compound_mean(num(a, "loss.property.large.frequency"), num(a, "loss.property.large.severity_mean")) +
-      compound_mean(num(a, "loss.property.catastrophe.frequency"), num(a, "loss.property.catastrophe.severity_mean"))
-  l = num(a, "loss.liability.attritional.mean") +
-      compound_mean(num(a, "loss.liability.large.frequency"), num(a, "loss.liability.large.severity_mean"))
-  [p, l]
-end
+# Expected gross loss of each class, property then liability: the means of the
+# distributions that `simulate_losses` draws from (`loss_distributions`, in
+# src/losses.jl, included later).
+expected_gross_losses(a::Assumptions)::Vector{Float64} =
+  [sum(expected_loss, components) for components in loss_distributions(a)]
 
 """
     loss_ratios(a) -> (plan = [property, liability], model = [property, liability])

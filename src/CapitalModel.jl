@@ -20,7 +20,7 @@ export Years, read_years, value_at_risk, tail_value_at_risk, allocate_tvar,
 using Random: Xoshiro, randn, rand
 using SHA: sha256
 using TOML
-using Distributions: LogNormal, Normal, Poisson, TDist, quantile
+using Distributions: LogNormal, Normal, Poisson, TDist, mean, quantile
 
 include("years.jl")
 include("measures.jl")

@@ -290,10 +290,7 @@ function run_model(a::Assumptions; years::Integer, seed::Integer,
   # moves only the second class's rows and property is the first class
   # (checked above), so these rows stay property's; recoveries and defaults use them.
   pcat = s.catastrophe[:, class_column(s.classes, "property")]
-  rec = cover ? apply_cover!(net, Layer(num(a, "reinsurance.property.retention"),
-                                        num(a, "reinsurance.property.limit")),
-                             s.classes, s.catastrophe) :
-                zeros(years)
+  rec = cover ? apply_cover!(net, property_layer(a), s.classes, s.catastrophe) : zeros(years)
   y = link_years(Years(copy(s.classes), gross, net), link; seed = seed)
   f = "inflation" in without ? nothing : inflation_factors(a; years = years, seed = seed, ntasks = ntasks)
   dy = "market" in without ? nothing : yield_changes(a, f; years = years, seed = seed, ntasks = ntasks)

@@ -16,33 +16,31 @@ carried(m::Float64, s::Float64, c::Float64, t::Integer) = m * (1 + s * c^(t - 1)
 discount_multiplier(a::Assumptions, yield::Real = num(a, "economy.yield")) =
   (1 + num(a, "economy.expected_inflation")) / (1 + yield)
 
-# The value of `payments` (year t's falling mid-year t) with yearly multiplier
-# `g` = (1 + expected inflation) / (1 + yield), a surprise `s` and a carry-over
-# `c`: year t's payment is multiplied by (1 + s)(1 + s c)...(1 + s c^(t - 1)).
-function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64)
+# The value of `payments` (year t's falling mid-year t) with a surprise `s` and a
+# carry-over `c`: year t's payment is multiplied by (1 + s)(1 + s c)...
+# (1 + s c^(t - 1)) and by `discount(t)`, its expected inflation and discounting.
+# The one loop behind both methods of `discounted_value`.
+function sum_of_values(discount, payments::AbstractVector{<:Real}, s::Float64, c::Float64)
   m = 1.0
   v = 0.0
   for (t, x) in enumerate(payments)
     m = carried(m, s, c, t)
-    v += x * m * g^(t - 0.5)
+    v += x * m * discount(t)
   end
   v
 end
+
+# The value of `payments` with yearly multiplier `g` = (1 + expected inflation) /
+# (1 + yield), a surprise `s` and a carry-over `c`.
+discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64) =
+  sum_of_values(t -> g^(t - 0.5), payments, s, c)
 
 # As above, but with the yield moved from the end of the coming year: `h` =
 # (1 + expected inflation) / (1 + new yield). Year 1's payment is discounted
 # at the old yield for half a year, as before; year t's (t >= 2) at the old
 # yield for the first year and at the new one for t - 1.5 years.
-function discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64,
-                          h::Float64)
-  m = 1.0
-  v = 0.0
-  for (t, x) in enumerate(payments)
-    m = carried(m, s, c, t)
-    v += x * m * (t == 1 ? g^0.5 : g * h^(t - 1.5))
-  end
-  v
-end
+discounted_value(payments::AbstractVector{<:Real}, s::Float64, g::Float64, c::Float64, h::Float64) =
+  sum_of_values(t -> t == 1 ? g^0.5 : g * h^(t - 1.5), payments, s, c)
 
 # The yearly multiplier after the yield has moved by `dy` points (2.0 is two
 # points): (1 + expected inflation) / (1 + yield + dy / 100).

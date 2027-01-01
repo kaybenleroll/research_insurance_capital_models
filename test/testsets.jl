@@ -783,7 +783,8 @@ end
       @test abs(sd(x) / s - 1) < 0.06 && abs(m(x)) < 0.1 * s
       # The link moves whole rows: the same values at any link
       @test sort(y0.net[:, j]) == sort(x) && sort(y1.net[:, j]) == sort(x)
-      # A rank link of 0.5 with the class's own gross loss, of 1 the same ranks, of 0 none
+      # A rank link of 0.5 with the class's own gross loss, of 1 the same ranks, of 0 none.
+      # 0.483 is the rank correlation of a Gaussian link with rho 0.5: (6 / pi) * asin(0.25)
       @test abs(cor(rk(x), rk(base.gross[:, j - 2])) - 0.483) < 0.06
       @test rk(y1.net[:, j]) == rk(y1.gross[:, j - 2])
       @test all(k -> abs(cor(rk(y0.net[:, j]), rk(y0.gross[:, k]))) < 0.06, 1:2)

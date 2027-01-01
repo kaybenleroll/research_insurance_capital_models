@@ -497,8 +497,9 @@ end
 reserve_rng(seed, name, year) =
   keyed_rng("CapitalModel.simulate_reserve seed=$(seed) class=$(name) year=$(year)")
 
-# A gamma draw with the given mean and variance; the mean itself when the
-# variance or the mean is not positive.
+# A gamma draw with the given mean and variance. When the variance or the mean
+# is not positive, no draw is made: the mean itself is returned, except that a
+# negative mean is returned as 0 (resampled_factors can give a negative factor).
 function gamma_draw(rng, mean::Float64, var::Float64)
   (mean > 0 && var > 0) || return max(mean, 0.0)
   rand_gamma(rng, mean^2 / var) * (var / mean)

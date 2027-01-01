@@ -15,7 +15,7 @@ The part of each year's recovery that is never collected. There is one
 reinsurer. It fails in year i with probability `credit.default_probability`,
 or `credit.default_probability_stressed` if `catastrophe[i]` is at least the
 point at which the cover is exhausted (`reinsurance.property.retention` plus
-`reinsurance.property.limit`, 70). In a year in which it fails,
+`reinsurance.property.limit`). In a year in which it fails,
 `credit.loss_given_default` of that year's recovery `recoveries[i]` is lost;
 otherwise nothing is. Recoveries on past storms are taken as collected. Each
 (seed, simulated year) has its own generator, drawn whatever the recovery, so
